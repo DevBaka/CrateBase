@@ -25,7 +25,7 @@ public final class MainActivity extends Activity {
     private final ArrayDeque<Source> history=new ArrayDeque<>();
     private Source source=Source.home();
     private LinearLayout root,playerBox,favoritesBox;
-    private TextView title,message,playerTitle;
+    private TextView title,message,playerTitle,playerStatus;
     private EditText search;
     private ListView list;
     private final ArrayList<Entry> rows=new ArrayList<>();
@@ -43,7 +43,8 @@ public final class MainActivity extends Activity {
     private SeekBar seek;
     private TextView position;
     private boolean seeking;
-    private Button playbackDevice;
+    private Button playbackDevice,sessionMode,visibilityMode;
+    private LinearLayout browserBox,tagBox;private boolean mediaMode;private WaveformView waveform;private long waveformTrack=-1,waveformRequested;private boolean waveformFetching;
     private final BroadcastReceiver updates=new BroadcastReceiver(){@Override public void onReceive(Context c,Intent i){renderPlayer();}};
     private static class Source {
         final String name;final int kind;final Long id;final String path;
@@ -74,13 +75,15 @@ public final class MainActivity extends Activity {
         root=column();root.setBackgroundColor(BG);setContentView(root);
         LinearLayout header=row();TextView brand=label("CRATEBASE",23,GREEN);brand.setTypeface(null,android.graphics.Typeface.BOLD);header.addView(brand,new LinearLayout.LayoutParams(0,-2,1));
         header.addView(button("⚙",this::settings));root.addView(header);
-        LinearLayout nav=row();nav.addView(button("‹ Zurück",this::goBack));nav.addView(button("Bibliothek",()->{history.clear();open(Source.home(),false);}));nav.addView(button("↻",()->reload(true)));nav.addView(button("+",this::createNode));root.addView(nav);
-        title=label(source.name,20,TEXT);root.addView(title);
+        LinearLayout modes=row();modes.addView(button("Bibliothek / Player",()->setMediaMode(!mediaMode)),new LinearLayout.LayoutParams(0,dp(44),1));sessionMode=button("Eigene Session ▾",this::sessionDialog);modes.addView(sessionMode,new LinearLayout.LayoutParams(0,dp(44),1));visibilityMode=button("Privat",()->{PlaybackService service=PlaybackService.live;if(service!=null)service.setPublicSession(!service.publicSession);});modes.addView(visibilityMode);root.addView(modes);
+        browserBox=column();root.addView(browserBox,new LinearLayout.LayoutParams(-1,0,1));
+        LinearLayout nav=row();nav.addView(button("‹ Zurück",this::goBack));nav.addView(button("Bibliothek",()->{history.clear();open(Source.home(),false);}));nav.addView(button("↻",()->reload(true)));nav.addView(button("+",this::createNode));browserBox.addView(nav);
+        title=label(source.name,20,TEXT);browserBox.addView(title);
         LinearLayout searches=row();search=new EditText(this);search.setSingleLine(true);search.setTextColor(TEXT);search.setHintTextColor(MUTED);search.setHint("Collection durchsuchen …");search.setTextSize(14);
-        searches.addView(search,new LinearLayout.LayoutParams(0,-2,1));searches.addView(button("Filter",this::queryDialog));root.addView(searches);
+        searches.addView(search,new LinearLayout.LayoutParams(0,-2,1));searches.addView(button("Filter",this::queryDialog));browserBox.addView(searches);
         search.addTextChangedListener(new TextWatcher(){public void beforeTextChanged(CharSequence s,int a,int c,int f){}public void onTextChanged(CharSequence s,int a,int b,int c){main.removeCallbacks(searchRequest);main.postDelayed(searchRequest,350);}public void afterTextChanged(Editable e){}});
-        message=label("Verbinden …",12,MUTED);root.addView(message);
-        list=new ListView(this);list.setDividerHeight(0);list.setCacheColorHint(BG);root.addView(list,new LinearLayout.LayoutParams(-1,0,1));
+        message=label("Verbinden …",12,MUTED);browserBox.addView(message);
+        list=new ListView(this);list.setDividerHeight(0);list.setCacheColorHint(BG);browserBox.addView(list,new LinearLayout.LayoutParams(-1,0,1));
         adapter=new BaseAdapter(){
             public int getCount(){return rows.size();}public Object getItem(int i){return rows.get(i);}public long getItemId(int i){return i;}
             public View getView(int i,View old,android.view.ViewGroup parent){
@@ -94,21 +97,24 @@ public final class MainActivity extends Activity {
                 more.setOnClickListener(v->{if(e.track!=null)trackActions(e.track);else nodeActions(e.source);});return item;
             }
         };list.setAdapter(adapter);
-        list.setOnItemClickListener((p,v,index,id)->{Entry e=rows.get(index);if(e.more){loadMore();return;}if(e.source!=null){open(e.source,true);return;}if(e.track!=null){if(!selected.isEmpty()){toggleSelection(e.track);return;}int n=loaded.indexOf(e.track);if(PlaybackService.live!=null)PlaybackService.live.load(loaded,n,request(source,search.getText().toString(),0));else show("Player startet noch. Bitte erneut antippen.");}});
+        list.setOnItemClickListener((p,v,index,id)->{Entry e=rows.get(index);if(e.more){loadMore();return;}if(e.source!=null){open(e.source,true);return;}if(e.track!=null){if(!selected.isEmpty()){toggleSelection(e.track);return;}int n=loaded.indexOf(e.track);if(PlaybackService.live!=null){if(PlaybackService.live.sharedMode())PlaybackService.live.shared.play(e.track.optLong("id"),request(source,search.getText().toString(),0));else PlaybackService.live.load(loaded,n,request(source,search.getText().toString(),0));setMediaMode(true);}else show("Player startet noch. Bitte erneut antippen.");}});
         list.setOnItemLongClickListener((p,v,index,id)->{Entry e=rows.get(index);if(e.track!=null){toggleSelection(e.track);return true;}return false;});
-        favoritesBox=column();Button favoriteToggle=button("Favoriten ▾ · aktuellen Song einsortieren",()->{favoritesExpanded=!favoritesExpanded;renderFavorites();});root.addView(favoriteToggle);root.addView(favoritesBox);
+        favoritesBox=column();Button favoriteToggle=button("Favoriten ▾ · aktuellen Song einsortieren",()->{favoritesExpanded=!favoritesExpanded;renderFavorites();});browserBox.addView(favoriteToggle);browserBox.addView(favoritesBox);
+        LinearLayout playSource=row();playSource.addView(button("Eigene Session ab Auswahl",()->playSelection(false)),new LinearLayout.LayoutParams(0,dp(44),1));playSource.addView(button("Im Raum spielen",()->playSelection(true)),new LinearLayout.LayoutParams(0,dp(44),1));browserBox.addView(playSource);
         playerBox=column();playerBox.setBackgroundColor(SURFACE);playerBox.setPadding(dp(8),dp(6),dp(8),dp(4));
         playbackDevice=button("Ausgabe: Dieses Handy ▾",this::deviceDialog);playerBox.addView(playbackDevice);
         playerTitle=label("Musik zum Vorhören auswählen",14,TEXT);playerBox.addView(playerTitle);
         LinearLayout transport=row();transport.addView(button("|◀",()->send("previous")),new LinearLayout.LayoutParams(0,dp(44),1));transport.addView(button("▶ / Ⅱ",()->send("play")),new LinearLayout.LayoutParams(0,dp(44),1));transport.addView(button("▶|",()->send("next")),new LinearLayout.LayoutParams(0,dp(44),1));playerBox.addView(transport);
-        seek=new SeekBar(this);seek.setMax(1000);seek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){public void onStartTrackingTouch(SeekBar s){seeking=true;}public void onStopTrackingTouch(SeekBar s){PlaybackService service=PlaybackService.live;if(service!=null&&service.selectedDuration()>0)service.seekSelected(service.selectedDuration()*s.getProgress()/1000);seeking=false;}public void onProgressChanged(SeekBar s,int v,boolean user){}});playerBox.addView(seek);
-        position=label("",11,MUTED);playerBox.addView(position);LinearLayout flags=row();
-        for(String field:new String[]{"club","extended","intro","trash"}){Button flag=button(cap(field),()->send(field));flag.setTag(field);flags.addView(flag,new LinearLayout.LayoutParams(0,dp(42),1));}playerBox.addView(flags);root.addView(playerBox);
+        seek=new SeekBar(this);seek.setMax(1000);seek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){public void onStartTrackingTouch(SeekBar s){seeking=true;}public void onStopTrackingTouch(SeekBar s){PlaybackService service=PlaybackService.live;if(service!=null&&service.selectedDuration()>0)service.seekSelected(service.selectedDuration()*s.getProgress()/1000);seeking=false;}public void onProgressChanged(SeekBar s,int v,boolean user){}});waveform=new WaveformView(this);waveform.onSeek(fraction->{PlaybackService service=PlaybackService.live;if(service!=null)service.seekSelected((long)(Math.max(0,service.selectedDuration())*fraction));});playerBox.addView(waveform,new LinearLayout.LayoutParams(-1,dp(72)));playerBox.addView(seek);
+        position=label("",11,MUTED);playerBox.addView(position);playerStatus=label("",11,MUTED);playerBox.addView(playerStatus);LinearLayout flags=row();
+        tagBox=column();for(int r=0;r<TrackFlags.KEYS.length/3;r++){LinearLayout tagRow=row();for(int c=0;c<3;c++){String field=TrackFlags.KEYS[r*3+c];Button flag=button(TrackFlags.label(field),()->send(field));flag.setTextSize(11);flag.setTag(field);tagRow.addView(flag,new LinearLayout.LayoutParams(0,dp(42),1));}tagBox.addView(tagRow);}playerBox.addView(tagBox);
+        ScrollView playerScroll=new ScrollView(this);playerScroll.setFillViewport(false);playerScroll.addView(playerBox);root.addView(playerScroll,new LinearLayout.LayoutParams(-1,-2));playerScroll.setTag("player-scroll");tagBox.setVisibility(View.GONE);
+
     }
     private final Runnable searchRequest=()->{if(source.kind<0)open(new Source("Collection",0,null,null),true);else reload(false);};
     private void toggleSelection(JSONObject t){long id=t.optLong("id");if(!selected.add(id))selected.remove(id);adapter.notifyDataSetChanged();show(selected.isEmpty()?total+" Tracks":selected.size()+" ausgewählt · ⋮ für gemeinsame Aktionen");}
     private void open(Source next,boolean remember){if(remember)history.push(source);source=next;selected.clear();list.setSelection(0);reload(false);}
-    private void goBack(){if(!selected.isEmpty()){selected.clear();adapter.notifyDataSetChanged();return;}if(!history.isEmpty())open(history.pop(),false);else open(Source.home(),false);}
+    private void goBack(){if(mediaMode){setMediaMode(false);return;}if(!selected.isEmpty()){selected.clear();adapter.notifyDataSetChanged();return;}if(!history.isEmpty())open(history.pop(),false);else open(Source.home(),false);}
     @Override public void onBackPressed(){goBack();}
     private void reload(boolean catalogs){
         final int request=++generation;loading=true;title.setText(source.name);show("Laden …");String term=search.getText().toString();Source currentSource=source;
@@ -129,6 +135,7 @@ public final class MainActivity extends Activity {
         ArrayList<Entry> result=new ArrayList<>();
         if(s.kind<0){
             result.add(new Entry("Collection","Alle Songs",new Source("Collection",0,null,null),null));
+            result.add(new Entry("Persönliche Collection","Von mir getaggte Songs",new Source("Persönliche Collection",9,null,null),null));
             result.add(new Entry("Club Collection","Club-tauglich markierte Songs",new Source("Club Collection",1,clubRoot(nodeList),null),null));
             result.add(new Entry("Datei nicht erreichbar","Später recherchieren",new Source("Datei nicht erreichbar",7,null,null),null));
             for(int i=0;i<rootList.length();i++){JSONObject r=rootList.getJSONObject(i);result.add(new Entry(r.optString("label"),"Festplattenordner",new Source(r.optString("label"),4,r.getLong("id"),""),null));}
@@ -142,7 +149,7 @@ public final class MainActivity extends Activity {
         return result;
     }
     private Long clubRoot(JSONArray list){for(int i=0;i<list.length();i++){JSONObject n=list.optJSONObject(i);if(n!=null&&n.optInt("nodeType")==0&&n.optString("name").equals("Club Collection")&&n.isNull("parentId"))return n.optLong("id");}return null;}
-    private Entry trackEntry(JSONObject t){String flags=(t.optBoolean("clubReady")?"  ✓ Club":"")+(t.optBoolean("extended")?"  ✓ Extended":"")+(t.optBoolean("intro")?"  ✓ Intro":"")+(t.optBoolean("trash")?"  ✓ Trash":"");return new Entry(t.optString("displayTitle"),t.optString("displayArtist")+" · "+t.optString("genreRaw","")+" · "+t.optString("format").toUpperCase(Locale.ROOT)+" · "+time(t.optLong("durationMs"))+flags+(t.optString("fileAvailability").isEmpty()?"":" · Datei nicht erreichbar"),null,t);}
+    private Entry trackEntry(JSONObject t){StringBuilder marks=new StringBuilder();for(String field:TrackFlags.KEYS)if(t.optBoolean(TrackFlags.property(field)))marks.append("  ✓ ").append(TrackFlags.label(field));String flags=marks.toString();return new Entry(t.optString("displayTitle"),t.optString("displayArtist")+" · "+t.optString("genreRaw","")+" · "+t.optString("format").toUpperCase(Locale.ROOT)+" · "+time(t.optLong("durationMs"))+flags+(t.optString("fileAvailability").isEmpty()?"":" · Datei nicht erreichbar"),null,t);}
     private void appendMore(){if(loaded.size()<total){Entry e=new Entry("Weitere Songs laden",loaded.size()+" / "+total,null,null);e.more=true;rows.add(e);}}
     private void loadMore(){
         if(loading)return;loading=true;int request=generation;int offset=loaded.size();JSONObject body=request(source,search.getText().toString(),offset);
@@ -150,11 +157,11 @@ public final class MainActivity extends Activity {
     }
     private void trackActions(JSONObject track){
         long[] ids=selected.isEmpty()?new long[]{track.optLong("id")}:selected.stream().mapToLong(Long::longValue).toArray();
-        String[] choices={"Club setzen","Club entfernen","Extended setzen","Extended entfernen","Intro setzen","Intro entfernen","Trash setzen","Trash entfernen","Zu Playlist hinzufügen …","Metadaten bearbeiten …","Aus dieser Playlist entfernen"};
-        new AlertDialog.Builder(this).setTitle(ids.length+" Track(s)").setItems(choices,(d,index)->{
-            if(index<8){String field=new String[]{"club","extended","intro","trash"}[index/2];work(()->api.call("PUT","/api/flags",Api.json("ids",new JSONArray(ids),"field",field,"value",index%2==0)),true);}
-            else if(index==8)pickPlaylist(ids);
-            else if(index==9){if(ids.length!=1)show("Metadaten bitte einzeln bearbeiten.");else editMetadata(track);}
+        ArrayList<String> choices=new ArrayList<>();for(String field:TrackFlags.KEYS){choices.add(TrackFlags.label(field)+" setzen");choices.add(TrackFlags.label(field)+" entfernen");}int tagActions=TrackFlags.KEYS.length*2;choices.add("Zu Playlist hinzufügen …");choices.add("Metadaten bearbeiten …");choices.add("Aus dieser Playlist entfernen");
+        new AlertDialog.Builder(this).setTitle(ids.length+" Track(s)").setItems(choices.toArray(new String[0]),(d,index)->{
+            if(index<tagActions){String field=TrackFlags.KEYS[index/2];work(()->api.call("PUT","/api/flags",Api.json("ids",new JSONArray(ids),"field",field,"value",index%2==0)),true);}
+            else if(index==tagActions)pickPlaylist(ids);
+            else if(index==tagActions+1){if(ids.length!=1)show("Metadaten bitte einzeln bearbeiten.");else editMetadata(track);}
             else if(source.kind==2)new AlertDialog.Builder(this).setMessage("Aus dieser Playlist entfernen? Audiodateien bleiben erhalten.").setPositiveButton("Entfernen",(a,b)->work(()->{for(long id:ids)api.call("DELETE","/api/playlists/"+source.id+"/tracks/"+id,null);return null;},true)).setNegativeButton("Abbrechen",null).show();
             else show("Öffne dafür zuerst eine einzelne Playlist.");
         }).show();
@@ -268,10 +275,26 @@ public final class MainActivity extends Activity {
             }catch(Exception e){main.post(()->{connectionStatus.setText("Nicht verbunden: "+e.getMessage()+"\nAdresse, Port und HTTP/HTTPS am Desktop prüfen.");dialog.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(true);});}});
         }catch(Exception e){connectionStatus.setText(e.getMessage());show(e.getMessage());}}));dialog.show();
     }
-    private void renderPlayer(){PlaybackService service=PlaybackService.live;if(service==null)return;JSONObject current=service.current;playerTitle.setText(current==null?"Musik zum Vorhören auswählen":current.optString("displayTitle")+" · "+current.optString("displayArtist"));LinearLayout flags=(LinearLayout)playerBox.getChildAt(playerBox.getChildCount()-1);for(int i=0;i<flags.getChildCount();i++){Button b=(Button)flags.getChildAt(i);String field=(String)b.getTag();boolean on=current!=null&&current.optBoolean(field.equals("club")?"clubReady":field);b.setText((on?"✓ ":"")+cap(field));b.setTextColor(on?GREEN:TEXT);b.setEnabled(current!=null);}if(!service.status.isEmpty()&&!service.status.equals(lastStatus)){lastStatus=service.status;show(service.status);}}
-    private final Runnable tick=new Runnable(){public void run(){PlaybackService service=PlaybackService.live;if(service!=null){long duration=service.selectedDuration();long pos=service.selectedPosition();if(!seeking)seek.setProgress(duration>0?(int)(1000*pos/duration):0);position.setText(time(pos)+" / "+time(Math.max(0,duration)));playbackDevice.setText(service.remoteMode?"Ausgabe: Desktop ▾":"Ausgabe: Dieses Handy ▾");}main.postDelayed(this,1000);}};
+    private void renderPlayer(){PlaybackService service=PlaybackService.live;if(service==null)return;JSONObject current=service.current;playerTitle.setText(current==null?"Musik auswählen":current.optString("displayTitle")+" · "+current.optString("displayArtist"));for(int r=0;r<tagBox.getChildCount();r++){LinearLayout tagRow=(LinearLayout)tagBox.getChildAt(r);for(int c=0;c<tagRow.getChildCount();c++){Button button=(Button)tagRow.getChildAt(c);String field=(String)button.getTag();boolean on=current!=null&&current.optBoolean(TrackFlags.property(field));button.setText((on?"✓ ":"")+TrackFlags.label(field));button.setTextColor(on?GREEN:TEXT);button.setEnabled(current!=null);}}
+        playerStatus.setText(service.status);sessionMode.setText(service.sharedMode()?"Shared Listening ▾":"Eigene Session ▾");visibilityMode.setText(service.publicSession?"Öffentlich":"Privat");
+        if(current!=null)loadWaveform(current.optLong("id"));if(!service.status.isEmpty()&&!service.status.equals(lastStatus)){lastStatus=service.status;show(service.status);}
+    }
+    private void setMediaMode(boolean value){mediaMode=value;browserBox.setVisibility(value?View.GONE:View.VISIBLE);tagBox.setVisibility(value?View.VISIBLE:View.GONE);LinearLayout.LayoutParams params=(LinearLayout.LayoutParams)((View)playerBox.getParent()).getLayoutParams();params.height=value?0:-2;params.weight=value?1:0;((View)playerBox.getParent()).setLayoutParams(params);renderPlayer();}
+    private void playSelection(boolean shared){if(source.kind<0||loaded.isEmpty()){show("Zuerst Ordner/Playlist mit passenden Tracks öffnen.");return;}PlaybackService service=PlaybackService.live;if(service==null){show("Player startet noch.");return;}JSONObject first=loaded.get(0);for(JSONObject track:loaded)if(selected.contains(track.optLong("id"))){first=track;break;}JSONObject query=request(source,search.getText().toString(),0);if(shared)service.shared.play(first.optLong("id"),query);else{if(service.sharedMode())service.shared.leave(false);service.load(loaded,Math.max(0,loaded.indexOf(first)),query);}setMediaMode(true);}
+    private void sessionDialog(){new AlertDialog.Builder(this).setTitle("Hörsession").setItems(new String[]{"Eigene Session · unabhängig hören","Shared Listening · dem Raum zuhören"},(d,i)->{PlaybackService service=PlaybackService.live;if(service==null)return;if(i==0){if(service.sharedMode())service.shared.leave(true);}else service.shared.join();setMediaMode(true);}).setNegativeButton("Abbrechen",null).show();}
+    private void loadWaveform(long id){if(waveformFetching||waveformTrack==id&&SystemClock.elapsedRealtime()-waveformRequested<5000)return;if(waveformTrack!=id){waveformTrack=id;waveform.setWave(null);}waveformFetching=true;waveformRequested=SystemClock.elapsedRealtime();Api.NETWORK.execute(()->{try{JSONObject tools=api.get("/api/listening/track-tools?track="+id);main.post(()->{if(waveformTrack==id){waveform.setWave(tools.optJSONArray("wave"));if(!tools.optBoolean("pending"))waveformRequested=Long.MAX_VALUE/2;}});}catch(Exception ignored){}finally{main.post(()->waveformFetching=false);}});}
+    private final Runnable tick=new Runnable(){public void run(){PlaybackService service=PlaybackService.live;if(service!=null){long duration=service.selectedDuration();long pos=service.selectedPosition();if(!seeking)seek.setProgress(duration>0?(int)(1000*pos/duration):0);waveform.setProgress(duration>0?(float)pos/duration:0);position.setText(time(pos)+" / "+time(Math.max(0,duration)));playbackDevice.setText(service.sharedMode()?"Ausgabe: "+service.outputDevices.selectedName()+" ▾":service.remoteMode?"Ausgabe: Desktop ▾":"Ausgabe: Dieses Handy ▾");}main.postDelayed(this,1000);}};
     private void deviceDialog(){
         PlaybackService service=PlaybackService.live;if(service==null){show("Player startet noch.");return;}
+        if(service.sharedMode()){
+            service.outputDevices.poll();JSONArray devices=service.outputDevices.state.optJSONArray("devices");if(devices==null){show("Geräteliste wird geladen. Bitte kurz erneut öffnen.");return;}
+            LinearLayout form=column();java.util.List<JSONObject> choices=new ArrayList<>();java.util.List<String> names=new ArrayList<>();for(int i=0;i<devices.length();i++){JSONObject device=devices.optJSONObject(i);if(device.optBoolean("online")){choices.add(device);names.add(device.optString("name"));}}
+            Spinner output=new Spinner(this);output.setAdapter(new ArrayAdapter<>(this,android.R.layout.simple_spinner_dropdown_item,names));String selected=service.outputDevices.state.optString("selectedId",service.outputDevices.id);for(int i=0;i<choices.size();i++)if(choices.get(i).optString("id").equals(selected))output.setSelection(i);
+            form.addView(output);SeekBar volume=new SeekBar(this);volume.setMax(100);form.addView(label("Lautstärke des gewählten Geräts",14,TEXT));form.addView(volume);
+            output.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener(){public void onNothingSelected(AdapterView<?> p){}public void onItemSelected(AdapterView<?> p,View v,int i,long n){if(i<choices.size())volume.setProgress(choices.get(i).optInt("volume",80));}});
+            volume.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){public void onStartTrackingTouch(SeekBar b){}public void onProgressChanged(SeekBar b,int n,boolean user){}public void onStopTrackingTouch(SeekBar b){int i=output.getSelectedItemPosition();if(i>=0&&i<choices.size())service.outputDevices.volume(choices.get(i).optString("id"),b.getProgress());}});
+            new AlertDialog.Builder(this).setTitle("Meine Audiogeräte · Shared Listening").setView(form).setPositiveButton("Hier ausgeben",(d,n)->{int i=output.getSelectedItemPosition();if(i>=0&&i<choices.size())service.outputDevices.select(choices.get(i).optString("id"),service.shared.root);}).setNegativeButton("Schließen",null).show();return;
+        }
         if(service.switchingDevice){show("Gerätewechsel läuft …");return;}
         new AlertDialog.Builder(this).setTitle("Wiedergabegerät").setItems(new String[]{"Dieses Handy · hier weiterhören","Desktop · laufenden PC-Player fernsteuern","Desktop · aktuellen Handy-Song übernehmen","Desktop-Lautstärke …"},(d,index)->{
             if(index==0)service.selectPhone();else if(index==1)service.selectDesktop(false);else if(index==2)service.selectDesktop(true);

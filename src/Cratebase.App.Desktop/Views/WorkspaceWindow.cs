@@ -26,11 +26,14 @@ public sealed class WorkspaceSettings
     public double SidebarTop { get; set; } = 340;
     public double TopHeight { get; set; } = 380;
     public bool DualPane { get; set; }
+    public bool ShufflePlayback {get;set;}
+    public bool FavoritesExpanded {get;set;}=true;
     public double ClubBudgetGb { get; set; } = 500;
     public List<MidiBinding> Midi { get; set; } = new();
     public List<TrackPaneOptions> Panes { get; set; }=[new(),new()];
     public double UiScalePercent { get; set; }=100;
     public bool TrashColumnInitialized { get; set; }
+    public bool BangerColumnInitialized { get; set; }
     public string? RecorderFfmpegPath { get; set; }
     public string ClubExportDirectory {get;set;}=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),"Music","ClubCollection");
     public Dictionary<string,string> ClubExportFolders {get;set;}=new();
@@ -43,7 +46,8 @@ public sealed class BrowserEntry(LibraryTarget target)
     public ObservableCollection<BrowserEntry> Children { get; } = new();
     public bool Loaded { get; set; }
     public bool Expanded { get; set; }
-    public string Label => Target.Kind switch { LibraryTargetKind.Directory => "▸  ", LibraryTargetKind.PlaylistFolder => "▸  ",LibraryTargetKind.ClubCollection => "✓  ",_ => "≡  " } + Target.Name;
+    public bool IsCollection {get;set;}
+    public string Label => (IsCollection?"◈  ":Target.Kind switch { LibraryTargetKind.Directory => "▸  ", LibraryTargetKind.PlaylistFolder => "▸  ",LibraryTargetKind.ClubCollection => "✓  ",_ => "≡  " }) + Target.Name;
 }
 
 /// <summary>Desktop composition of independent browser, pane, transport and sync states.</summary>
@@ -69,6 +73,8 @@ public sealed partial class WorkspaceWindow : Window
     private readonly WindowsMidiInput _midi = new();
     private WindowsMediaSession? _mediaSession;
     private WorkspaceSettings _settings = new();
+    private readonly long[] _paneOpenEpoch=new long[2];
+    private Expander? _favoriteExpander;
     private FavoriteProfileSettings _favorites = new();
     private readonly ObservableCollection<BrowserEntry> _playlistEntries = new();
     private readonly ObservableCollection<BrowserEntry> _folderEntries = new();
@@ -102,7 +108,7 @@ public sealed partial class WorkspaceWindow : Window
 
     public WorkspaceWindow(ITrackRepository tracks,ILibraryRootRepository roots,IPlaylistRepository playlists,ILibraryQuery query,TargetActions actions,CollectionSync sync,IWorkspaceStateStore state,IFavoriteProfileStore favoriteStore,IQuickAccessStore quickStore,ILibraryScanner scanner,ITagReader tags,WorkspacePlayer player,MainViewModel recorder,Cratebase.Audio.FfmpegAudioRecorder audioRecorder,ClubMediaExporter? clubExporter=null,Cratebase.Server.LibraryServer? server=null,ICuePointRepository? planningCues=null)
     {
-        _tracks=tracks; _roots=roots; _playlists=playlists; _query=query; _actions=actions; _sync=sync; _state=state; _favoriteStore=favoriteStore; _quickStore=quickStore; _scanner=scanner; _tags=tags; _player=player;
+        _tracks=tracks; _roots=roots; _playlists=playlists; _query=query; _actions=actions; _sync=sync; _state=state; _favoriteStore=favoriteStore; _quickStore=quickStore; _scanner=scanner; _tags=tags; _player=player;_player.TrackStarted+=OnListeningTrackStarted;
         _panes=[new(query),new(query)];
         _recorder=recorder; _audioRecorder=audioRecorder;
         _clubExporter=clubExporter;
@@ -123,6 +129,7 @@ public sealed partial class WorkspaceWindow : Window
             await Safe(InitializeAsync);
             await Safe(InitializeKeyboardAsync);
             await Safe(InitializeServerAsync);
+            await Safe(InitializeDjLibrariesAsync);
             if(OperatingSystem.IsWindows() && TryGetPlatformHandle() is {HandleDescriptor:"HWND"} handle)
                 await Safe(()=> { _mediaSession=new WindowsMediaSession(handle.Handle,_player,async field=> {if(!_keyboardSuspended&&!_closing&&!OwnedWindows.Any(w=>w.IsVisible))await TogglePlayerFlag(field);});_mediaSession.SetTagMode(_keyboard.ActiveProfile.MediaKeysTagMode); return Task.CompletedTask; });
         };
@@ -146,8 +153,8 @@ public sealed partial class WorkspaceWindow : Window
 
     private Control Build()
     {
-        var shell=new Grid { RowDefinitions=new("Auto,*,Auto,Auto,100"), Margin=new Thickness(14) };
-        var header=new Grid { ColumnDefinitions=new("Auto,*"), Margin=new Thickness(0,0,0,14) };
+        var shell=new Grid { RowDefinitions=new("Auto,*,Auto,Auto,Auto"), Margin=new Thickness(14) };
+        var header=new Grid { RowDefinitions=new("Auto,Auto"),ColumnDefinitions=new("Auto,*"), Margin=new Thickness(0,0,0,14) };
         var brand=new StackPanel { Orientation=Orientation.Horizontal, Spacing=12 };
         brand.Children.Add(new TextBlock { Text="CRATEBASE", FontSize=23,FontWeight=FontWeight.Bold,Foreground=Accent,VerticalAlignment=VerticalAlignment.Center });
         var workspace=new ComboBox { ItemsSource=new[] { "Library Workspace", "Set Recorder", "Set & Transition Planning" },SelectedIndex=0,MinWidth=190,VerticalAlignment=VerticalAlignment.Center };
@@ -161,19 +168,22 @@ public sealed partial class WorkspaceWindow : Window
         ToolTip.SetTip(traktorButton,"Gespeicherte Traktor-NML abgleichen. Rechtsklick: Quelle wechseln.");
         tools.Children.Add(traktorButton);
         tools.Children.Add(Button("NML exportieren",ExportAsync));
+        tools.Children.Add(Button("VirtualDJ",VirtualDjAsync));
         var clubExport=Button("Club exportieren",ExportClubMediaAsync);
         clubExport.ContextMenu=new ContextMenu {Items={Menu("Nur Club-NML exportieren …",ExportClubAsync)}};tools.Children.Add(clubExport);
         tools.Children.Add(Button("Übernahme bestätigen",ConfirmAsync));
         tools.Children.Add(Button("MIDI",MidiDialog));
         tools.Children.Add(Button("Stems",StemDialogAsync));
         tools.Children.Add(Button("Handy-Server",ServerDialogAsync));
+        tools.Children.Add(Button("Collections & Collab",CollaborationDialogAsync));
+        tools.Children.Add(Button("KI-Vorsortierung",LibraryPresortAsync));tools.Children.Add(Button("Auto-Shuffle",AutoShuffleDialogAsync));tools.Children.Add(Button("Hörhistorie",ListeningHistoryDialogAsync));
         tools.Children.Add(_keyboardButton);tools.Children.Add(_globalKeysToggle);
         tools.Children.Add(_mediaKeysMode);
         tools.Children.Add(Button("Ansicht",ViewOptionsAsync));
-        var split=new CheckBox { Content="Zweite Liste",Margin=new Thickness(8,0) };
+        var split=new CheckBox { Content="Zweite Trackliste anzeigen",Margin=new Thickness(8,0) };
         split.IsCheckedChanged+=async (_,_)=> { if(_restoring) return; _settings.DualPane=split.IsChecked==true; ApplySplit(); await Safe(async ()=> { if(_settings.DualPane&&_panes[1].Tracks.Count==0) await _panes[1].ReloadAsync(); await SaveSettings(); }); };
         split.Name="DualPaneToggle"; tools.Children.Add(split);
-        Grid.SetColumn(tools,1); header.Children.Add(tools); shell.Children.Add(header);
+        Grid.SetColumn(tools,1); header.Children.Add(tools);var djBanner=BuildDjBanner();Grid.SetRow(djBanner,1);Grid.SetColumnSpan(djBanner,2);header.Children.Add(djBanner);shell.Children.Add(header);
 
         var body=new Grid { ColumnDefinitions=new("250,6,*") }; Grid.SetRow(body,1);
         var playlistSection=new Grid { RowDefinitions=new("Auto,Auto,*") };
@@ -191,7 +201,7 @@ public sealed partial class WorkspaceWindow : Window
         folders.Children.Add(Label("ORDNER & LAUFWERKE"));
         var folderTools=Row(); Grid.SetRow(folderTools,1);
         folderTools.Children.Add(Button("+ Ordner",AddFolderAsync));
-        folderTools.Children.Add(Button("Scannen",ScanSelectedAsync)); folders.Children.Add(folderTools);
+        folderTools.Children.Add(Button("Musik indexieren",IndexMusicAsync));folderTools.Children.Add(Button("Scannen",ScanSelectedAsync)); folders.Children.Add(folderTools);folders.Children.Add(_musicIndexStatus);WatchMusicIndex();
         folderTools.Children.Add(Button("Pfade",RelocateAsync));
         var folderTree=MakeTree(_folderEntries); Grid.SetRow(folderTree,2); folders.Children.Add(folderTree); _sidebar.Children.Add(folders);
         body.Children.Add(_sidebar);
@@ -202,8 +212,8 @@ public sealed partial class WorkspaceWindow : Window
         listSplitter.PointerReleased+=(_,_)=> { _settings.TopHeight=_lists.RowDefinitions[0].ActualHeight; _=Safe(SaveSettings); };
         shell.Children.Add(body);
 
-        var favorites=new Grid { RowDefinitions=new("Auto,Auto"),Margin=new Thickness(0,10,0,4) }; Grid.SetRow(favorites,2);
-        var favoriteTools=Row(); favoriteTools.Children.Add(Label("FAVORITEN"));
+        var favorites=new Grid { RowDefinitions=new("Auto,Auto"),Margin=new Thickness(0,10,0,4) };
+        var favoriteTools=Row();
         _profile.SelectionChanged+=(_,_)=> { if(_restoring) return; _favorites.ActiveProfileName=(_profile.SelectedItem as FavoriteProfile)?.Name; RebuildSlots(); _=Safe(SaveFavorites); };
         _profile.ItemTemplate=new FuncDataTemplate<FavoriteProfile>((p,_)=>new TextBlock { Text=p?.Name ?? "" });
         favoriteTools.Children.Add(_profile); favoriteTools.Children.Add(Button("+ Profil",NewProfileAsync));
@@ -213,7 +223,9 @@ public sealed partial class WorkspaceWindow : Window
         count.ValueChanged+=(_,_)=> { if(_restoring) return; _favorites.SlotCount=(int)(count.Value??12); RebuildSlots(); _=Safe(SaveFavorites); }; favoriteTools.Children.Add(count);
         favoriteTools.Children.Add(new TextBlock { Text="Ziel auf Slot ziehen · Rechtsklick für MIDI",VerticalAlignment=VerticalAlignment.Center,Foreground=Muted,FontSize=11 });
         favorites.Children.Add(favoriteTools);
-        var slotScroll=new ScrollViewer { Content=_slots,MaxHeight=130,VerticalScrollBarVisibility=Avalonia.Controls.Primitives.ScrollBarVisibility.Auto }; Grid.SetRow(slotScroll,1); favorites.Children.Add(slotScroll); shell.Children.Add(favorites);
+        var slotScroll=new ScrollViewer { Content=_slots,MaxHeight=130,VerticalScrollBarVisibility=Avalonia.Controls.Primitives.ScrollBarVisibility.Auto }; Grid.SetRow(slotScroll,1); favorites.Children.Add(slotScroll);
+        _favoriteExpander=new Expander{Name="FavoritesExpander",Header="Favoriten · Profile und Slots",Content=favorites,IsExpanded=true,HorizontalAlignment=HorizontalAlignment.Stretch,HorizontalContentAlignment=HorizontalAlignment.Stretch};Grid.SetRow(_favoriteExpander,2);shell.Children.Add(_favoriteExpander);
+        _favoriteExpander.PropertyChanged+=(_,e)=>{if(e.Property==Expander.IsExpandedProperty&&!_restoring){_settings.FavoritesExpanded=_favoriteExpander.IsExpanded;_=Safe(SaveSettings);}};
         var recorderView=new SetRecorderView { DataContext=_recorder,IsVisible=false,SelectFfmpeg=SelectRecorderFfmpeg,ImportHistory=OpenHistoryAnalysisAsync,OpenArtwork=OpenSetArtworkAsync };
         Grid.SetRow(recorderView,1); Grid.SetRowSpan(recorderView,2); shell.Children.Add(recorderView);
         var dataDirectory=Environment.GetEnvironmentVariable("CRATEBASE_DATA_DIR")??Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"Cratebase");
@@ -226,7 +238,7 @@ public sealed partial class WorkspaceWindow : Window
         {
             var recording=workspace.SelectedIndex==1;
             var planning=workspace.SelectedIndex==2;
-            body.IsVisible=!recording&&!planning; favorites.IsVisible=!recording&&!planning;
+            body.IsVisible=!recording&&!planning; _favoriteExpander.IsVisible=!recording&&!planning;
             recorderView.IsVisible=recording;
             _planningView.IsVisible=planning;
             if(planning)await _planningView.InitializeAsync();else _planningView.StopPreview();
@@ -240,20 +252,22 @@ public sealed partial class WorkspaceWindow : Window
         var statusRow=new Grid { ColumnDefinitions=new("*,Auto,Auto"),Margin=new Thickness(0,6) }; Grid.SetRow(statusRow,3);
         statusRow.Children.Add(_status); Grid.SetColumn(_budget,1); statusRow.Children.Add(_budget);
         _cancel.Click+=(_,_)=>_job?.Cancel(); Grid.SetColumn(_cancel,2); statusRow.Children.Add(_cancel); shell.Children.Add(statusRow);
-        var player=new Grid { ColumnDefinitions=new("230,Auto,*,130"),Background=Surface,Margin=new Thickness(0,8,0,0),DataContext=_player }; Grid.SetRow(player,4);
-        var info=new StackPanel { Margin=new Thickness(14),VerticalAlignment=VerticalAlignment.Center };
-        info.Children.Add(BoundText("Title",14)); info.Children.Add(BoundText("Artist",11)); info.Children.Add(BoundText("Time",11)); player.Children.Add(info);
-        var transport=Row(); transport.VerticalAlignment=VerticalAlignment.Center;
+        var player=new Grid { Name="WorkspacePlayerPanel",ColumnDefinitions=new("Auto,*,330"),Background=Surface,Margin=new Thickness(0,8,0,0),DataContext=_player }; Grid.SetRow(player,4);
+        var transportBox=new StackPanel { Margin=new Thickness(10),Spacing=8,VerticalAlignment=VerticalAlignment.Center,Width=148 };
+        var transport=Row();
         foreach(var item in new[] { ("⏮","PreviousCommand"),("⏯","ToggleCommand"),("⏭","NextCommand") }) { var b=new Button { Content=item.Item1,Padding=new Thickness(12) }; b.Bind(Avalonia.Controls.Button.CommandProperty,new Binding(item.Item2)); transport.Children.Add(b); }
-        AddPlayerFlags(transport);
-        Grid.SetColumn(transport,1); player.Children.Add(transport);
-        var waveArea=new Grid { RowDefinitions=new("*,Auto"),Margin=new Thickness(20,8) };
-        var wave=new WaveformView { MinHeight=40,HorizontalAlignment=HorizontalAlignment.Stretch,VerticalAlignment=VerticalAlignment.Stretch };
+        transportBox.Children.Add(transport);
+        var volume=new Slider { Minimum=0,Maximum=100,HorizontalAlignment=HorizontalAlignment.Stretch }; volume.Bind(Slider.ValueProperty,new Binding("Volume") { Mode=BindingMode.TwoWay });ToolTip.SetTip(volume,"Lautstärke");transportBox.Children.Add(volume);AddListeningModeControls(transportBox);player.Children.Add(transportBox);
+        var waveArea=new Grid { RowDefinitions=new("Auto,Auto,Auto"),Margin=new Thickness(10,8),VerticalAlignment=VerticalAlignment.Center };
+        var info=new Grid { ColumnDefinitions=new("*,Auto"),Margin=new Thickness(0,0,0,5) };
+        var names=new StackPanel();names.Children.Add(BoundText("Title",14));names.Children.Add(BoundText("Artist",11));info.Children.Add(names);
+        var time=BoundText("Time",11);time.Margin=new Thickness(10,0,0,0);time.VerticalAlignment=VerticalAlignment.Center;Grid.SetColumn(time,1);info.Children.Add(time);waveArea.Children.Add(info);
+        var wave=new WaveformView { Name="WorkspacePlayerWaveform",Height=60,MinHeight=40,HorizontalAlignment=HorizontalAlignment.Stretch,VerticalAlignment=VerticalAlignment.Center };
         wave.Bind(WaveformView.WaveformProperty,new Binding("Waveform")); wave.Bind(WaveformView.ProgressProperty,new Binding("Progress")); wave.Bind(WaveformView.SeekCommandProperty,new Binding("SeekCommand")); wave.Bind(WaveformView.IsLoadingProperty,new Binding("IsWaveformLoading"));
-        waveArea.Children.Add(wave);
-        var waveStatus=BoundText("WaveformStatus",10); waveStatus.Foreground=Muted; Grid.SetRow(waveStatus,1); waveArea.Children.Add(waveStatus);
-        waveArea.Bind(ToolTip.TipProperty,new Binding("WaveformStatus")); Grid.SetColumn(waveArea,2); player.Children.Add(waveArea);
-        var volume=new Slider { Minimum=0,Maximum=100,Margin=new Thickness(10),VerticalAlignment=VerticalAlignment.Center }; volume.Bind(Slider.ValueProperty,new Binding("Volume") { Mode=BindingMode.TwoWay }); Grid.SetColumn(volume,3); player.Children.Add(volume); shell.Children.Add(player);
+        Grid.SetRow(wave,1);waveArea.Children.Add(wave);
+        var waveStatus=BoundText("WaveformStatus",10); waveStatus.Foreground=Muted; Grid.SetRow(waveStatus,2); waveArea.Children.Add(waveStatus);
+        waveArea.Bind(ToolTip.TipProperty,new Binding("WaveformStatus")); Grid.SetColumn(waveArea,1); player.Children.Add(waveArea);
+        var flagHost=new StackPanel{Margin=new Thickness(8,6),VerticalAlignment=VerticalAlignment.Center};AddPlayerFlags(flagHost);Grid.SetColumn(flagHost,2);player.Children.Add(flagHost);shell.Children.Add(player);
         return new LayoutTransformControl { Child=shell,LayoutTransform=_uiScale };
     }
 
@@ -265,6 +279,7 @@ public sealed partial class WorkspaceWindow : Window
         var title=BoundText("Title",16); title.FontWeight=FontWeight.SemiBold; top.Children.Add(title);
         var marker=new TextBlock { Text=index==0 ? "OBEN" : "UNTEN",FontSize=10,Foreground=Muted }; Grid.SetColumn(marker,1); top.Children.Add(marker); content.Children.Add(top);
         var toolbar=new WrapPanel { Orientation=Orientation.Horizontal,Margin=new Thickness(0,8) }; Grid.SetRow(toolbar,1);
+        toolbar.Children.Add(_browserCommunityTargets[index]);vm.Tracks.CollectionChanged+=(_,_)=>ScheduleCommunityRefresh();
         var search=new TextBox { PlaceholderText="Metadaten suchen …",MinWidth=170,Width=210 }; search.Bind(TextBox.TextProperty,new Binding("Search") { Mode=BindingMode.TwoWay }); toolbar.Children.Add(search);
         var all=new MetadataField("all","Alle Metadaten","");
         var searchFields=new[] {all}.Concat(TrackMetadata.Fields).ToArray();
@@ -281,6 +296,7 @@ public sealed partial class WorkspaceWindow : Window
         toolbar.Children.Add(Button("✓ Club",()=>MarkSelection(index,true))); toolbar.Children.Add(Button("✕ Club",()=>MarkSelection(index,false)));
         toolbar.Children.Add(Button("Tags",()=>EditTags(index))); content.Children.Add(toolbar);
         var table=new DataGrid { ItemsSource=vm.Tracks,AutoGenerateColumns=false,IsReadOnly=true,SelectionMode=DataGridSelectionMode.Extended,CanUserSortColumns=false,CanUserReorderColumns=true,CanUserResizeColumns=true,GridLinesVisibility=DataGridGridLinesVisibility.Horizontal,RowHeight=31,HeadersVisibility=DataGridHeadersVisibility.Column };
+        table.SelectionChanged+=(_,_)=>ScheduleCommunityRefresh();
         _tables[index]=table; Grid.SetRow(table,2);
         foreach(var definition in TrackMetadata.Fields)
         {
@@ -291,6 +307,13 @@ public sealed partial class WorkspaceWindow : Window
                 column=new DataGridTemplateColumn {CellTemplate=new FuncDataTemplate<Track>((track,_)=>
                 {
                     var checkbox=new CheckBox {HorizontalAlignment=HorizontalAlignment.Center};
+                    if(definition.Key is "trash" or "banger")
+                    {
+                        var note=definition.Key=="trash"?nameof(Track.PeerTrashNote):nameof(Track.PeerBangerNote);var color=definition.Key=="trash"?Brush.Parse("#EF6470"):Brush.Parse("#FFCA57");
+                        checkbox.BorderThickness=new Thickness(2);
+                        checkbox.Bind(CheckBox.BorderBrushProperty,new Binding(note){Source=track,Converter=new Avalonia.Data.Converters.FuncValueConverter<string,IBrush>(v=>string.IsNullOrWhiteSpace(v)?Brushes.Transparent:color)});
+                        checkbox.Bind(ToolTip.TipProperty,new Binding(note){Source=track});
+                    }
                     checkbox.Bind(CheckBox.IsCheckedProperty,new Binding(definition.Binding){Source=track,Mode=BindingMode.OneWay});
                     checkbox.IsCheckedChanged+=async (_,_)=> { if(track==null||_updatingClub)return;await Safe(()=>SetFlag([track.Id],definition.Key,checkbox.IsChecked==true)); };return checkbox;
                 })};
@@ -299,7 +322,7 @@ public sealed partial class WorkspaceWindow : Window
             table.Columns.Add(column);_columns[index][definition.Key]=column;
         }
         table.ColumnReordered+=(_,_)=> { if(_restoring)return;vm.Options.VisibleColumns=_columns[index].Where(p=>p.Value.IsVisible).OrderBy(p=>p.Value.DisplayIndex).Select(p=>p.Key).ToList();_=Safe(SaveSettings); };
-        table.DoubleTapped+=async (_,_)=> { if(table.SelectedItem is Track track) await _player.PlayAsync(track,vm.Tracks.ToArray()); };
+        table.DoubleTapped+=async (_,_)=>await Safe(async()=> { if(table.SelectedItem is Track track) await StartLibraryPlaybackAsync(track,vm.Tracks.ToArray(),vm.Source); });
         table.SelectionChanged+=(_,_)=>Activate(index);
         PointerPressedEventArgs? pressed=null; Point start=default;
         table.AddHandler(PointerPressedEvent,(_,e)=> { Activate(index); if(e.GetCurrentPoint(table).Properties.IsLeftButtonPressed) { pressed=e; start=e.GetPosition(table); } },RoutingStrategies.Tunnel);
@@ -314,6 +337,8 @@ public sealed partial class WorkspaceWindow : Window
         table.PointerReleased+=(_,_)=>pressed=null;
         WireDrop(table,()=>vm.Source);
         var menu=new ContextMenu();
+        menu.Items.Add(Menu("Im gemeinsamen Hörraum als Nächstes einreihen",async()=>{var ids=table.SelectedItems.OfType<Track>().Select(t=>t.Id).ToArray();if(ids.Length==0)return;if(_server==null)throw new InvalidOperationException("Server nicht verfügbar.");await _server.QueueRoomTracksAsync(ids);Status("Auswahl in die Hörraum-Warteschlange aufgenommen.");}));
+        menu.Items.Add(Menu("Im gemeinsamen Hörraum jetzt spielen",async()=>{var ids=table.SelectedItems.OfType<Track>().Select(t=>t.Id).ToArray();if(ids.Length==0)return;if(_server==null)throw new InvalidOperationException("Server nicht verfügbar.");await _server.QueueRoomTracksAsync(ids,true);}));
         foreach(var flag in new[]{("Extended","extended"),("Intro","intro"),("Trash","trash")})
         {
             menu.Items.Add(Menu(flag.Item1+" markieren",()=>SetFlag(table.SelectedItems.OfType<Track>().Select(t=>t.Id).ToArray(),flag.Item2,true)));
@@ -438,6 +463,7 @@ public sealed partial class WorkspaceWindow : Window
     {
         _settings=JsonSerializer.Deserialize<WorkspaceSettings>(await _state.ReadAsync("workspace-layout")??"{}")??new();
         if(!_settings.TrashColumnInitialized){foreach(var pane in _settings.Panes)if(!pane.VisibleColumns.Contains("trash"))pane.VisibleColumns.Insert(Math.Max(0,pane.VisibleColumns.IndexOf("intro")+1),"trash");_settings.TrashColumnInitialized=true;}
+        if(!_settings.BangerColumnInitialized){foreach(var pane in _settings.Panes)if(!pane.VisibleColumns.Contains("banger"))pane.VisibleColumns.Insert(Math.Max(0,pane.VisibleColumns.IndexOf("trash")),"banger");_settings.BangerColumnInitialized=true;}
         _settings.UiScalePercent=Math.Clamp(_settings.UiScalePercent,70,125);_uiScale.ScaleX=_uiScale.ScaleY=_settings.UiScalePercent/100;
         while(_settings.Panes.Count<2)_settings.Panes.Add(new());
         for(var i=0;i<2;i++) { _panes[i].Configure(_settings.Panes[i]);_panes[i].ConfigurationChanged=()=>_=Safe(SaveSettings);ApplyColumns(i); }
@@ -449,6 +475,7 @@ public sealed partial class WorkspaceWindow : Window
         FindControl<NumericUpDown>("SlotCount").Value=_favorites.SlotCount;
         FindControl<CheckBox>("DualPaneToggle").IsChecked=_settings.DualPane;
         _sidebar.RowDefinitions[0].Height=new GridLength(Math.Clamp(_settings.SidebarTop,120,600));
+        if(_favoriteExpander!=null)_favoriteExpander.IsExpanded=_settings.FavoritesExpanded;
         _restoring=false; ApplySplit(); await ReloadBrowsers(); await _panes[0].ReloadAsync(); await RefreshClub(); RebuildSlots();
         await Task.Run(()=>_sync.RefreshTechnicalMetadataAsync());
         await RefreshLists();
@@ -464,6 +491,8 @@ public sealed partial class WorkspaceWindow : Window
         _playlistEntries.Add(new(new(LibraryTargetKind.Collection,"Gesamte Collection")));
         _playlistEntries.Add(new(new(LibraryTargetKind.UnreachableFiles,"Datei nicht erreichbar")));
         foreach(var smart in (await ReadSmartPlaylists()).OrderBy(p=>p.Name))_playlistEntries.Add(new(smart.Target));
+        var personalTotals=await _query.TotalsAsync(new(new(LibraryTargetKind.PersonalCollection,"Persönliche Collection")));
+        _playlistEntries.Add(new(new(LibraryTargetKind.PersonalCollection,"Persönliche Collection")));
         var traktorTotals=await _query.TotalsAsync(new(new(LibraryTargetKind.TraktorCollection,"Traktor Collection")));
         _playlistEntries.Add(new(new(LibraryTargetKind.TraktorCollection,$"Traktor Collection ({traktorTotals.Count:N0})")));
         var clubId=await _playlists.EnsureClubRootAsync();
@@ -471,7 +500,10 @@ public sealed partial class WorkspaceWindow : Window
         club.Children.Add(new(new(LibraryTargetKind.ClubUnsorted,"Nicht einsortiert",clubId)));
         _playlistEntries.Add(club);
         var nodes=await _playlists.GetAllNodesAsync();
+        var extraCollections=_server?.Collaboration is {} collaboration?(await collaboration.ReadAsync()).Collections:[];
         var map=nodes.ToDictionary(n=>n.Id,n=>new BrowserEntry(new(n.NodeType==PlaylistNodeType.Playlist ? LibraryTargetKind.Playlist : LibraryTargetKind.PlaylistFolder,n.Name,n.Id)));
+        foreach(var definition in extraCollections)
+            if(map.TryGetValue(definition.RootId,out var entry))entry.IsCollection=true;
         foreach(var pair in map) pair.Value.Expanded=expanded.GetValueOrDefault(pair.Key);
         for(var reveal=_revealPlaylist;reveal.HasValue;reveal=nodes.FirstOrDefault(n=>n.Id==reveal)?.ParentId)
         { if(reveal==clubId)club.Expanded=true;else if(map.TryGetValue(reveal.Value,out var entry))entry.Expanded=true; }
@@ -525,23 +557,34 @@ public sealed partial class WorkspaceWindow : Window
     }
     private async Task Open(LibraryTarget target,int index)
     {
-        Activate(index);
+        Activate(index);var epoch=Interlocked.Increment(ref _paneOpenEpoch[index]);
+        await _panes[index].OpenAsync(target);
+        if(epoch!=Volatile.Read(ref _paneOpenEpoch[index]))return;
+        var unreadable=0;
         if(target.Kind==LibraryTargetKind.Directory)
         {
-            // Read tags only for this folder; avoid a full-drive scan just to browse.
+            // Show already indexed tracks immediately, then discover new files without blocking navigation.
             Status("Ordner wird eingelesen …");
             await Task.Run(async ()=>
             {
-                foreach(var file in Directory.EnumerateFiles(target.Path!).Where(_tags.CanRead)) await _actions.RegisterAsync(file,CancellationToken.None);
+                foreach(var file in Directory.EnumerateFiles(target.Path!).Where(_tags.CanRead))
+                {
+                    if(epoch!=Volatile.Read(ref _paneOpenEpoch[index]))return;
+                    try{await _actions.RegisterAsync(file,CancellationToken.None);}
+                    catch(Exception ex) when(ex is IOException or UnauthorizedAccessException){unreadable++;}
+                }
             });
+            if(epoch!=Volatile.Read(ref _paneOpenEpoch[index]))return;
+            await _panes[index].ReloadAsync();
         }
-        await _panes[index].OpenAsync(target); Status(target.Name);
+        if(epoch==Volatile.Read(ref _paneOpenEpoch[index]))Status(target.Name+(unreadable>0?$" · {unreadable} Datei(en) nicht lesbar":""));
     }
-    private async Task RefreshLists() { await _panes[0].ReloadAsync(); if(_settings.DualPane) await _panes[1].ReloadAsync(); }
+
+    private async Task RefreshLists() { await _panes[0].ReloadAsync(); if(_settings.DualPane) await _panes[1].ReloadAsync();await RefreshCommunityTargetsAsync(); }
     private async Task MarkSelection(int pane,bool value)
     {
         var selection=_tables[pane].SelectedItems.OfType<Track>().ToArray(); if(selection.Length==0) return;
-        await _query.SetClubReadyAsync(selection.Select(t=>t.Id).ToArray(),value); await RefreshLists(); await RefreshClub();
+        await _query.SetClubReadyAsync(selection.Select(t=>t.Id).ToArray(),value);await _query.RecordPersonalFlagAsync(selection.Select(t=>t.Id).ToArray(),"club",value); await RefreshLists(); await RefreshClub();
     }
     private void MirrorClub(IReadOnlyCollection<long> ids,bool value)
     {
@@ -710,6 +753,7 @@ public sealed partial class WorkspaceWindow : Window
             var files=await StorageProvider.OpenFilePickerAsync(new() { Title="Traktor collection.nml einmalig auswählen",AllowMultiple=false,FileTypeFilter=[new("Traktor NML") { Patterns=["*.nml"] }] });
             path=files.FirstOrDefault()?.TryGetLocalPath(); if(path==null) return;
         }
+        var observed=await Task.Run(()=>DjLibraryDiscovery.Inspect("Traktor",path));
         _syncActive=true;
         try
         {
@@ -720,7 +764,7 @@ public sealed partial class WorkspaceWindow : Window
             try
             {
                 if(preview.Changes.Count>0) await Task.Run(()=>_sync.ApplyAsync(preview,progress:new Progress<TransferProgress>(p=>Status($"Traktor-Import: {p.Completed:N0}/{p.Total:N0} Tracks"))));
-                await ShowImportedCollection();
+                await ShowImportedCollection();await RecordDjImportAsync("Traktor",path,observed?.Stamp,preview.Changes.Count(c=>!c.UseRemote));
             }
             finally { IsEnabled=true; }
             return;
@@ -745,7 +789,7 @@ public sealed partial class WorkspaceWindow : Window
         {
             if(preview.Changes.Any(c=>c.Conflict&&!decisions.Contains(c))) { summary.Text="Bitte zuerst alle Konflikte entscheiden."; return; }
             dialog.IsEnabled=false;
-            try { await Task.Run(()=>_sync.ApplyAsync(preview)); dialog.Close(); await ShowImportedCollection(); }
+            try { await Task.Run(()=>_sync.ApplyAsync(preview)); dialog.Close(); await ShowImportedCollection();await RecordDjImportAsync("Traktor",path,observed?.Stamp,preview.Changes.Count(c=>!c.UseRemote)); }
             finally { dialog.IsEnabled=true; }
         }));
         buttons.Children.Add(Button("Abbrechen",()=> { dialog.Close(); return Task.CompletedTask; })); layout.Children.Add(buttons); dialog.Content=layout; await dialog.ShowDialog(this);
@@ -810,6 +854,7 @@ public sealed partial class WorkspaceWindow : Window
         await Safe(async ()=> { await SaveSettings(); await SaveFavorites(); });
         try {if(_planningView!=null)await _planningView.SaveAsync();}
         catch(Exception ex){_closing=false;Status("Set-Plan konnte nicht gespeichert werden: "+ex.Message);return;}
+        _player.TrackStarted-=OnListeningTrackStarted;await _listeningWrite;
         _planningView?.Dispose();
         _mediaSession?.Dispose();
         await StopServerAsync();

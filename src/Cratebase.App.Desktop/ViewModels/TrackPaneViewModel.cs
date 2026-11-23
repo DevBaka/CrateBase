@@ -12,6 +12,8 @@ public sealed class TrackPaneOptions
     public bool Descending { get; set; }
     public string SearchField { get; set; }="all";
     public List<MetadataFilter> Filters { get; set; }=new();
+    public string? FilterSource {get;set;}
+    public Dictionary<string,List<MetadataFilter>> SourceFilters {get;set;}=new();
 }
 
 public sealed partial class TrackPaneViewModel(ILibraryQuery query) : ObservableObject, IDisposable
@@ -36,23 +38,29 @@ public sealed partial class TrackPaneViewModel(ILibraryQuery query) : Observable
     public void Configure(TrackPaneOptions options)
     {
         _configuring=true;
-        try { Options=options; Sort=options.Sort; Descending=options.Descending;SearchField=options.SearchField;OnPropertyChanged(nameof(FilterLabel)); }
+        try { Options=options;if(Options.FilterSource!=null&&Options.FilterSource!=SourceKey(Source))Options.Filters=Options.SourceFilters.GetValueOrDefault(SourceKey(Source))?.ToList()??new();Options.FilterSource=SourceKey(Source); Sort=options.Sort; Descending=options.Descending;SearchField=options.SearchField;OnPropertyChanged(nameof(FilterLabel)); }
         finally { _configuring=false; }
     }
     public void SetFilters(IEnumerable<MetadataFilter> filters)
     {
-        var list=filters.ToList();foreach(var filter in list) TrackMetadata.Validate(filter);
-        Options.Filters=list;OnPropertyChanged(nameof(FilterLabel));Changed();
+        var list=filters.Where(f=>Source.Kind!=LibraryTargetKind.ClubCollection||f.Field!="club").ToList();foreach(var filter in list) TrackMetadata.Validate(filter);
+        Options.Filters=list;Options.FilterSource=SourceKey(Source);Options.SourceFilters[SourceKey(Source)]=list.ToList();OnPropertyChanged(nameof(FilterLabel));Changed();
     }
     public int Total { get; private set; }
     public Action<string>? ReportError { get; set; }
     private CancellationTokenSource? _request;
     partial void OnSearchChanged(string value) => _ = ReloadAsync(true,true);
+    private static string SourceKey(LibraryTarget source)=>$"{source.Kind}:{source.PlaylistId}:{source.Path?.ToUpperInvariant()}";
     public async Task OpenAsync(LibraryTarget target)
     {
         // A search in the previous source must not hide an entire newly opened playlist.
-        if(Source!=target) Search="";
+        if(Source!=target){
+            Options.SourceFilters[SourceKey(Source)]=Options.Filters.ToList();
+            Options.Filters=Options.SourceFilters.GetValueOrDefault(SourceKey(target))?.ToList()??new();Options.FilterSource=SourceKey(target);
+            OnPropertyChanged(nameof(FilterLabel));ConfigurationChanged?.Invoke();Search="";
+        }
         Source = target; Title = target.Name;
+        if(target.Kind==LibraryTargetKind.ClubCollection&&Options.Filters.RemoveAll(f=>f.Field=="club")>0){OnPropertyChanged(nameof(FilterLabel));ConfigurationChanged?.Invoke();}
         await ReloadAsync();
     }
     public async Task ReloadAsync(bool reset = true, bool debounce = false)

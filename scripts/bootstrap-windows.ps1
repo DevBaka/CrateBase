@@ -1,7 +1,8 @@
 param(
-    [ValidateSet('desktop','beatport','live','sync')][string]$Target = 'desktop',
+    [ValidateSet('desktop','beatport','live','sync','relay')][string]$Target = 'desktop',
     [ValidateSet('auto','cuda','directml','cpu')][string]$StemBackend = 'auto',
     [switch]$SetupOnly,
+    [switch]$PrerequisitesOnly,
     [Parameter(ValueFromRemainingArguments=$true)][string[]]$AppArguments
 )
 $ErrorActionPreference = 'Stop'
@@ -114,7 +115,8 @@ try {
         if (-not (Test-PythonEnvironment $pythonDirectory)) { throw 'Python konnte nicht repariert werden. Siehe Einrichtungsprotokoll.' }
     }
     Invoke-Checked $python @((Join-Path $PSScriptRoot 'setup_windows.py'),'--target',$Target,'--backend',$StemBackend,'--uv',$uv)
-    if ($Target -in @('desktop','beatport')) {
+    if ($PrerequisitesOnly) { return }
+    if ($Target -in @('desktop','beatport','relay')) {
         $dotnet = Join-Path $base 'dotnet\dotnet.exe'
         if (-not (Test-Path $dotnet)) {
             $installed = Get-Command dotnet -ErrorAction SilentlyContinue
@@ -133,6 +135,7 @@ try {
         }
         $project = 'Cratebase.App.Desktop'
         if ($Target -eq 'beatport') { $project = 'Cratebase.Beatport.App' }
+        if ($Target -eq 'relay') { $project = 'Cratebase.Relay' }
         $identity = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($repo)).Replace('/','_').Replace('+','-').TrimEnd('=')
         $output = Join-Path $base ('apps\' + $identity + '\' + $Target)
         $inputs = @(Get-ChildItem (Join-Path $repo 'src') -File -Recurse | Where-Object { $_.FullName -notmatch '[\\/](bin|obj)[\\/]' })
@@ -144,6 +147,17 @@ try {
         if (-not (Test-Path $marker) -or (Get-Content $marker -Raw).Trim() -ne $stamp -or -not (Test-Path (Join-Path $output ($project+'.exe')))) {
             Write-Host 'Erstelle eigenstaendig lauffaehige App (erster Start kann dauern) ...'
             Invoke-Checked $dotnet @('publish',(Join-Path $repo "src\$project\$project.csproj"),'-c','Release','-r','win-x64','--self-contained','true','-o',$output)
+            if ($Target -eq 'desktop') {
+                $serverCheck = Join-Path $env:TEMP ('cratebase-publish-check-' + [Guid]::NewGuid().ToString('N') + '.json')
+                try {
+                    $checkProcess = Start-Process -FilePath (Join-Path $output ($project+'.exe')) -ArgumentList @('--server-startup-check', ('"' + $serverCheck + '"')) -WindowStyle Hidden -PassThru
+                    if (-not $checkProcess.WaitForExit(30000)) { Stop-Process -Id $checkProcess.Id; throw 'Server-Selbsttest hat nach 30 Sekunden nicht geantwortet.' }
+                    if (-not (Test-Path -LiteralPath $serverCheck)) { throw 'Server-Selbsttest konnte nicht gestartet werden. Installation unvollstaendig.' }
+                    $checkedServer = Get-Content -LiteralPath $serverCheck -Raw | ConvertFrom-Json
+                    if (-not $checkedServer.success) { throw ('Server-Selbsttest fehlgeschlagen: ' + $checkedServer.error) }
+                    Write-Host 'Veroeffentlichte WebUI erfolgreich geprueft (HTTP 200).'
+                } finally { if (Test-Path -LiteralPath $serverCheck) { Remove-Item -LiteralPath $serverCheck } }
+            }
             Set-Content $marker $stamp
         }
         $mutex.ReleaseMutex(); $ownsMutex = $false

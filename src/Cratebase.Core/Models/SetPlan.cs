@@ -7,6 +7,7 @@ public sealed class SetPlan
 {
     public string Id {get;set;}=Guid.NewGuid().ToString();
     public string Name {get;set;}="Neues Set";
+    public SetEnergyFlow EnergyFlow {get;set;}
     public List<SetPlanEntry> Entries {get;set;}=[];
     public List<SetReference> References {get;set;}=[];
     public const string StateKey="set-plans-v1";
@@ -16,9 +17,14 @@ public sealed class SetPlanEntry
 {
     public long TrackId {get;set;}
     public long PlayMs {get;set;}
+    public long? MixInMs {get;set;}
+    public long[] PhrasePositionsMs {get;set;}=[];
+    public long? BeatGridOverrideMs {get;set;}
+    public long? PhraseGridMs {get;set;}
     public long BassTradeMs {get;set;}
     public long FadeOutMs {get;set;}
     public string Note {get;set;}="";
+    public string AnalysisNote {get;set;}="";
     public static SetPlanEntry For(Track track)
     {
         var end=Math.Max(0,track.DurationMs);
@@ -32,7 +38,8 @@ public sealed class SetPlanEntry
     }
 }
 
-public sealed record SetPlanningOptions(int Minutes=60,double MaxBpmStep=4,bool AllowGenreChanges=false,int MaxTracks=100);
+public enum SetEnergyFlow { Balanced, Rising, Arc, Varied }
+public sealed record SetPlanningOptions(int Minutes=60,double MaxBpmStep=4,bool AllowGenreChanges=false,int MaxTracks=100,SetEnergyFlow EnergyFlow=SetEnergyFlow.Balanced);
 public sealed record TransitionAssessment(bool Allowed,double Cost,string Explanation);
 
 /// <summary>Metadata-based suggestions, not audio/phrase analysis. No genre popularity prior.</summary>
@@ -60,6 +67,14 @@ public static class ClubSetPlanner
         for(var i=0;i<12;i++){if(minor[i].Split('|').Contains(key,StringComparer.OrdinalIgnoreCase))return(i+1,'A');if(major[i].Split('|').Contains(key,StringComparer.OrdinalIgnoreCase))return(i+1,'B');}
         return null;
     }
+    // Rating is the listener's energy decision; missing ratings must not be guessed from genre.
+    public static double EnergyCost(Track track,double progress,SetEnergyFlow flow)
+    {
+        if(flow==SetEnergyFlow.Balanced||track.Rating is <1 or >5)return 0;
+        progress=Math.Clamp(progress,0,1);
+        var target=flow switch{SetEnergyFlow.Rising=>1+4*progress,SetEnergyFlow.Arc=>1+4*Math.Sin(Math.PI*progress),SetEnergyFlow.Varied=>3-2*Math.Cos(progress*Math.PI*4),_=>3};
+        return Math.Abs(track.Rating-target)*8;
+    }
     public static TransitionAssessment Assess(Track a,Track b,SetPlanningOptions options)
     {
         if(a.Id==b.Id||b.Trash||b.MissingSinceUtc!=null||b.DurationMs<=0)return new(false,double.PositiveInfinity,"Track fehlt, ist Trash oder hat keine bekannte Dauer.");
@@ -70,7 +85,7 @@ public static class ClubSetPlanner
         var ka=Camelot(a.MusicalKey);var kb=Camelot(b.MusicalKey);var harmonic=false;
         if(ka.HasValue&&kb.HasValue){var distance=Math.Abs(ka.Value.Number-kb.Value.Number);harmonic=ka==kb||(ka.Value.Mode==kb.Value.Mode&&(distance==1||distance==11))||(ka.Value.Number==kb.Value.Number);}
         var cost=(delta??options.MaxBpmStep)*2+(ka==null||kb==null?5:harmonic?0:10)+(ga==gb?0:12)+(string.Equals(a.Artist,b.Artist,StringComparison.OrdinalIgnoreCase)?4:0);
-        return new(true,cost,(delta.HasValue?$"Δ {delta:0.0} BPM":"BPM unbekannt")+" · "+(ka==null||kb==null?"Key unbekannt":harmonic?"harmonisch kompatibel":"Key-Konflikt; vorhören")+(ga==gb?"":" · Genre-Wechsel"));
+        return new(true,cost,(delta.HasValue?$"Δ {delta:0.0} BPM":"BPM unbekannt")+" · "+(ka==null||kb==null?"Key unbekannt":harmonic?"harmonisch kompatibel":"Key-Konflikt; vorhören")+(ga==gb?"":" · Genre-Wechsel")+(a.Rating>0&&b.Rating>0&&Math.Abs(a.Rating-b.Rating)>=2?" · Großer Energie-Sprung; vorhören":"")+(a.Rating==0||b.Rating==0?" · Energie nicht bewertet":""));
     }
     public static IReadOnlyList<Track> Generate(IReadOnlyList<Track> candidates,SetPlanningOptions options,CancellationToken ct=default)
     {
@@ -81,12 +96,12 @@ public static class ClubSetPlanner
         List<Track>? best=null;double bestScore=double.NegativeInfinity;
         foreach(var seed in pool.OrderBy(t=>t.Bpm??double.MaxValue).ThenByDescending(t=>t.Rating).Where((_,i)=>i%Math.Max(1,pool.Length/16)==0).Take(16))
         {
-            ct.ThrowIfCancellationRequested();var sequence=new List<Track>{seed};var used=new HashSet<long>{seed.Id};long duration=seed.DurationMs;double cost=0;
+            ct.ThrowIfCancellationRequested();var sequence=new List<Track>{seed};var used=new HashSet<long>{seed.Id};long duration=seed.DurationMs;double cost=EnergyCost(seed,0,options.EnergyFlow);
             while(duration<options.Minutes*60000L&&sequence.Count<options.MaxTracks)
             {
                 ct.ThrowIfCancellationRequested();var previous=sequence[^1];
-                var next=pool.Where(t=>!used.Contains(t.Id)).Select(t=>(Track:t,Fit:Assess(previous,t,options))).Where(t=>t.Fit.Allowed).OrderBy(t=>t.Fit.Cost).ThenByDescending(t=>t.Track.Rating).ThenBy(t=>t.Track.Id).FirstOrDefault();
-                if(next.Track==null)break;sequence.Add(next.Track);used.Add(next.Track.Id);duration+=next.Track.DurationMs;cost+=next.Fit.Cost;
+                var next=pool.Where(t=>!used.Contains(t.Id)).Select(t=>(Track:t,Fit:Assess(previous,t,options))).Where(t=>t.Fit.Allowed).OrderBy(t=>t.Fit.Cost+EnergyCost(t.Track,duration/(double)(options.Minutes*60000L),options.EnergyFlow)).ThenByDescending(t=>t.Track.Rating).ThenBy(t=>t.Track.Id).FirstOrDefault();
+                if(next.Track==null)break;sequence.Add(next.Track);used.Add(next.Track.Id);duration+=next.Track.DurationMs;cost+=next.Fit.Cost+EnergyCost(next.Track,duration/(double)(options.Minutes*60000L),options.EnergyFlow);
             }
             var score=Math.Min(duration,options.Minutes*60000L)/60000.0*100-cost;
             if(score>bestScore){best=sequence;bestScore=score;}

@@ -12,14 +12,19 @@ using Microsoft.Extensions.Logging;
 namespace Cratebase.Server;
 
 /// <summary>Embedded, authenticated API. Uses the same repositories and target actions as the desktop.</summary>
-public sealed class LibraryServer(ITrackRepository tracks, ILibraryRootRepository roots, IPlaylistRepository playlists,
-    ILibraryQuery query, ITargetActions actions, IFavoriteProfileStore favorites, string cacheDirectory, ILibraryRevision? revision = null, IRemotePlayback? playback = null) : IAsyncDisposable
+public sealed partial class LibraryServer(ITrackRepository tracks, ILibraryRootRepository roots, IPlaylistRepository playlists,
+    ILibraryQuery query, ITargetActions actions, IFavoriteProfileStore favorites, string cacheDirectory, ILibraryRevision? revision = null, IRemotePlayback? playback = null,IWorkspaceStateStore? collaborationState=null) : IAsyncDisposable
 {
+    public Collaboration? Collaboration {get;}=collaborationState==null?null:new(collaborationState,tracks,roots,playlists,query,Path.Combine(Path.GetDirectoryName(Path.GetFullPath(cacheDirectory))!,"collab-cache"));
+    private CollabSyncWorker? peerSync;
+    public void StartPeerSynchronization(){if(Collaboration!=null&&peerSync==null){Collaboration.InternetHandler=ServeInternetAsync;peerSync=new(Collaboration,tracks,roots,playlists);peerSync.Start();}}
     private WebApplication? _app;
+    private CollabWebHost? _web;
     private readonly SemaphoreSlim _writes = new(1, 1);
     private readonly StreamCache _cache = new(cacheDirectory);
     private long _revision;
     public bool IsRunning => _app != null;
+    public static string WebInvitationLink(string address,string invitation,bool allowHttp=false)=>CollabWebHost.Link(address,invitation,allowHttp);
     public string Address { get; private set; } = "Ausgeschaltet";
     public event Action<RemoteChange>? Changed;
 
@@ -28,6 +33,9 @@ public sealed class LibraryServer(ITrackRepository tracks, ILibraryRootRepositor
         if (IsRunning) throw new InvalidOperationException("Server läuft bereits. Vor dem Ändern anhalten.");
         if (settings.Port is < 1024 or > 65535 || settings.AccessKey.Length < 32 || settings.CacheMegabytes is < 64 or > 65536)
             throw new ArgumentException("Port 1024–65535, Schlüssel mindestens 32 Zeichen und Cache 64–65536 MB erforderlich.");
+        if(settings.WebEnabled&&Collaboration==null)throw new ArgumentException("WebUI benötigt die Collab-Zustandsverwaltung.");
+        if(settings.WebEnabled&&(settings.WebBehindLocalHttpsProxy||!string.IsNullOrWhiteSpace(settings.WebPublicAddress)))CollabWebHost.Link(settings.WebPublicAddress,"validation",settings.WebAllowHttp&&!settings.WebBehindLocalHttpsProxy);
+        _web=settings.WebEnabled?new CollabWebHost(Collaboration!,_cache,settings,async token=>(revision!=null?await revision.ReadAsync(token):Interlocked.Read(ref _revision)).ToString(System.Globalization.CultureInfo.InvariantCulture),()=>Notify(),this):null;
         var clubRootId=await playlists.EnsureClubRootAsync(ct);
         var builder = WebApplication.CreateSlimBuilder(new WebApplicationOptions { Args = [], ApplicationName = typeof(LibraryServer).Assembly.FullName });
         builder.Logging.ClearProviders(); // Never log authorization, physical paths or query strings.
@@ -46,21 +54,38 @@ public sealed class LibraryServer(ITrackRepository tracks, ILibraryRootRepositor
         {
             context.Response.Headers.CacheControl = "no-store";
             context.Response.Headers.XContentTypeOptions = "nosniff";
+            if(_web!=null&&(context.Request.Path=="/"||context.Request.Path.StartsWithSegments("/web")))
+            {
+                try{await _web.HandleAsync(context);}
+                catch(OperationCanceledException) when(context.RequestAborted.IsCancellationRequested){}
+                catch(Exception ex){if(context.Response.HasStarted){context.Abort();return;}context.Response.StatusCode=ex is SharedEditConflictException?409:ex is ArgumentException?400:ex is UnauthorizedAccessException?403:ex is KeyNotFoundException or FileNotFoundException?404:503;await context.Response.WriteAsJsonAsync(new{error=ex is ArgumentException or KeyNotFoundException?ex.Message:"Webaktion nicht möglich. Rechte, Quelle oder Encoder prüfen."});}
+                return;
+            }
             var auth = context.Request.Headers.Authorization.ToString();
-            if (!auth.StartsWith("Bearer ", StringComparison.Ordinal) || !CryptographicOperations.FixedTimeEquals(keyHash, SHA256.HashData(Encoding.UTF8.GetBytes(auth[7..]))))
+            var collab=context.Request.Path.StartsWithSegments("/api/collab");
+            if (!collab&&(!auth.StartsWith("Bearer ", StringComparison.Ordinal) || !CryptographicOperations.FixedTimeEquals(keyHash, SHA256.HashData(Encoding.UTF8.GetBytes(auth[7..])))))
             { context.Response.StatusCode = 401; await context.Response.WriteAsJsonAsync(new { error = "Zugriffsschlüssel fehlt oder ist ungültig." }); return; }
-            try { await next(context); }
+            try
+            {
+                if(collab)
+                {
+                    if(Collaboration==null){context.Response.StatusCode=404;return;}
+                    await Collaboration.HandleAsync(context,_cache,settings,async token=>(revision!=null?await revision.ReadAsync(token):Interlocked.Read(ref _revision)).ToString(System.Globalization.CultureInfo.InvariantCulture),()=>Notify());
+                }
+                else await next(context);
+            }
             catch (OperationCanceledException) when (context.RequestAborted.IsCancellationRequested) { }
             catch (Exception ex)
             {
                 if (context.Response.HasStarted) { context.Abort(); return; }
-                context.Response.StatusCode = ex switch { ArgumentException => 400, KeyNotFoundException => 404, FileNotFoundException => 404, UnauthorizedAccessException => 403, DirectoryNotFoundException => 404, _ => 503 };
+                context.Response.StatusCode = ex switch { SharedEditConflictException=>409,ArgumentException => 400, KeyNotFoundException => 404, FileNotFoundException => 404, UnauthorizedAccessException => 403, DirectoryNotFoundException => 404, _ => 503 };
                 var message = ex is ArgumentException or KeyNotFoundException ? ex.Message : "Aktion nicht möglich. Datei, Ziel oder Streaming-Encoder ist nicht erreichbar. Bitte Server-Einstellungen prüfen.";
                 await context.Response.WriteAsJsonAsync(new { error = message });
             }
         });
         app.MapGet("/api/status", async (CancellationToken token) => new { name = "Cratebase", version = 1, revision = revision != null ? await revision.ReadAsync(token) : Interlocked.Read(ref _revision), qualities = StreamCache.Bitrates, format = "mp3", clubRootId });
         app.MapGet("/api/fields", () => TrackMetadata.Fields);
+        if(Collaboration!=null)MapNativeListening(app,settings);
         app.MapGet("/api/player",async(bool? includeQueue,CancellationToken token)=>
         {
             if(playback==null)return Results.Json(new{error="Desktop-Fernsteuerung ist in diesem Server nicht verfügbar."},statusCode:503);
@@ -86,7 +111,7 @@ public sealed class LibraryServer(ITrackRepository tracks, ILibraryRootRepositor
             await playback.CommandAsync(request,token);return Results.NoContent();
         });
         app.MapGet("/api/playlists", async (CancellationToken token) => await playlists.GetAllNodesAsync(token));
-        app.MapGet("/api/roots", async (CancellationToken token) => (await roots.GetAllAsync(token)).Select(r => new { r.Id, r.Label }));
+        app.MapGet("/api/roots", async (CancellationToken token) => (await roots.GetAllAsync(token)).Where(r=>!r.SessionCache).Select(r => new { r.Id, r.Label }));
         app.MapGet("/api/folders", async (long rootId, string? path, CancellationToken token) =>
         {
             var directory = await ResolveFolder(rootId, path, token);
@@ -99,14 +124,14 @@ public sealed class LibraryServer(ITrackRepository tracks, ILibraryRootRepositor
         {
             if (request.Search?.Length > 256 || request.Filters?.Count > 20 || request.Offset < 0) throw new ArgumentException("Suchabfrage ist zu groß.");
             var source = await ValidateTarget(request.Source, token);
-            var safe = request with { Source = source, Limit = Math.Clamp(request.Limit, 1, 250) };
+            var safe = request with { Source = source, Limit = Math.Clamp(request.Limit, 1, 250),Filters=source.Kind==LibraryTargetKind.ClubCollection?request.Filters?.Where(f=>f.Field!="club").ToArray():request.Filters };
             return new { tracks = (await query.QueryAsync(safe, token)).Select(PublicTrack), totals = await query.TotalsAsync(safe, token) };
         });
         app.MapGet("/api/tracks/{id:long}", async (long id, CancellationToken token) => PublicTrack(await GetTrack(id, token)));
         app.MapPut("/api/flags", async (FlagChange change, CancellationToken token) =>
         {
-            if (change.Field is not ("club" or "extended" or "intro" or "trash") || change.Ids.Length is < 1 or > 250) throw new ArgumentException("Ungültige Markierung oder Track-Anzahl.");
-            await Write(async () => { await query.SetFlagAsync(change.Ids, change.Field, change.Value, token); }, token);
+            if (change.Field is not ("club" or "extended" or "intro" or "trash" or "banger" or "chill" or "ok" or "melodic" or "abriss" or "kinky" or "goodvibes" or "depressed" or "remixbootleg" or "party" or "classic" or "dark" or "uplifting" or "oldschool") || change.Ids.Length is < 1 or > 250) throw new ArgumentException("Ungültige Markierung oder Track-Anzahl.");
+            await Write(async () => { await query.SetFlagAsync(change.Ids, change.Field, change.Value, token);await query.RecordPersonalFlagAsync(change.Ids,change.Field,change.Value,token);if(Collaboration!=null)foreach(var id in change.Ids)await Collaboration.EnsureTaggedMembershipAsync(id,change.Field,change.Value,token); }, token);
             Notify(change.Ids.Length == 1 ? change.Ids[0] : null); return Results.NoContent();
         });
         app.MapPatch("/api/tracks/{id:long}", async (long id, MetadataChange change, CancellationToken token) =>
@@ -193,18 +218,22 @@ public sealed class LibraryServer(ITrackRepository tracks, ILibraryRootRepositor
             var file = new FileStream(compressed, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete, 65536, true);
             return Results.File(file, "audio/mpeg", enableRangeProcessing: true);
         });
-        try { await app.StartAsync(ct); _app = app; Address = $"{(string.IsNullOrWhiteSpace(settings.CertificatePath) ? "http" : "https")}://{(settings.AllowLan ? "[::]" : "127.0.0.1")}:{settings.Port}"; }
+        try { await app.StartAsync(ct); _app = app;StartHostPlayback(settings); activeSettings=settings;Address = $"{(string.IsNullOrWhiteSpace(settings.CertificatePath) ? "http" : "https")}://{(settings.AllowLan ? "[::]" : "127.0.0.1")}:{settings.Port}"; }
         catch { await app.DisposeAsync(); throw; }
+        if(Collaboration!=null&&(await Collaboration.ReadAsync(ct)).Relay is {Enabled:true} savedRelay)
+            try{await ConfigureRelayAsync(savedRelay,ct);}catch(ArgumentException){RelayAddress="Ungültige gespeicherte Relay-Einstellungen";}
     }
 
     public async Task StopAsync(CancellationToken ct = default)
     {
+        await StopHostPlayback();lock(outputGate){outputs.Clear();outputEpoch=Guid.NewGuid().ToString("N");selectedOutput=null;outputRoot=null;outputRevision++;pairingCode=null;}_web?.Clear();_web=null;
         var app = _app; if (app == null) return;
+        if(relay!=null){await relay.DisposeAsync();relay=null;}RelayAddress="";activeSettings=null;
         _app = null; Address = "Ausgeschaltet";
         try { using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct); timeout.CancelAfter(TimeSpan.FromSeconds(5)); await app.StopAsync(timeout.Token); }
-        finally { await app.DisposeAsync(); }
+        finally { await app.DisposeAsync();if(Collaboration!=null)await Collaboration.StopRoomsAsync(); }
     }
-    public async ValueTask DisposeAsync() { await StopAsync(); revision?.Dispose(); }
+    public async ValueTask DisposeAsync() { if(peerSync!=null){await peerSync.DisposeAsync();peerSync=null;}if(Collaboration!=null)await Collaboration.StopInternetAsync();await DisposeSharingAsync();await StopAsync(); revision?.Dispose(); }
     private async Task Write(Func<Task> action, CancellationToken ct) { await _writes.WaitAsync(ct); try { await action(); } finally { _writes.Release(); } }
     private void Notify(long? id = null) { Interlocked.Increment(ref _revision); Changed?.Invoke(new(id)); }
     private async Task<Track> GetTrack(long id, CancellationToken ct) => await tracks.GetByIdAsync(id, ct) ?? throw new KeyNotFoundException("Track nicht gefunden.");
@@ -248,7 +277,7 @@ public sealed class LibraryServer(ITrackRepository tracks, ILibraryRootRepositor
             var node = (await playlists.GetAllNodesAsync(ct)).FirstOrDefault(n => n.Id == target.PlaylistId) ?? throw new KeyNotFoundException("Playlist nicht gefunden.");
             return target with { Kind = node.NodeType == PlaylistNodeType.Folder ? LibraryTargetKind.PlaylistFolder : LibraryTargetKind.Playlist };
         }
-        if (target.Kind is LibraryTargetKind.Collection or LibraryTargetKind.ClubCollection or LibraryTargetKind.ClubUnsorted or LibraryTargetKind.UnreachableFiles or LibraryTargetKind.TraktorCollection) return target;
+        if (target.Kind is LibraryTargetKind.Collection or LibraryTargetKind.ClubCollection or LibraryTargetKind.ClubUnsorted or LibraryTargetKind.UnreachableFiles or LibraryTargetKind.TraktorCollection or LibraryTargetKind.PersonalCollection) return target;
         throw new ArgumentException("Unbekannte Quelle.");
     }
     private async Task<string> ResolveFolder(long rootId, string? path, CancellationToken ct)
@@ -275,5 +304,5 @@ public sealed class LibraryServer(ITrackRepository tracks, ILibraryRootRepositor
     }
     private static object PublicTrack(Track t) => new { t.Id, t.Title, t.Artist, t.DisplayTitle, t.DisplayArtist, t.Album, t.AlbumArtist, t.TrackNumber,
         t.GenreRaw, t.SubGenre, t.Year, t.Bpm, t.MusicalKey, t.Rating, t.Comment, t.Comment2, t.ColorTag, t.Format, t.BitrateKbps,
-        t.SampleRateHz, t.Channels, t.DurationMs, t.FileSizeBytes, t.ClubReady, t.Extended, t.Intro, t.Trash, t.FileAvailability, t.DateModifiedUtc };
+        t.SampleRateHz, t.Channels, t.DurationMs, t.FileSizeBytes, t.ClubReady, t.Extended, t.Intro, t.Trash, t.Banger, t.Chill, t.Ok, t.Melodic, t.Abriss, t.Kinky, t.GoodVibes, t.Depressed, t.RemixBootleg, t.Party, t.Classic, t.Dark, t.Uplifting, t.Oldschool,  t.FileAvailability, t.DateModifiedUtc };
 }

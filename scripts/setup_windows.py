@@ -78,10 +78,11 @@ def choose_backend(requested):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument('--target', choices=['desktop', 'beatport', 'live', 'sync'], required=True)
+    parser.add_argument('--target', choices=['desktop', 'beatport', 'live', 'sync','relay'], required=True)
     parser.add_argument('--backend', choices=['auto', 'cuda', 'directml', 'cpu'], default='auto')
     parser.add_argument('--uv', type=Path, required=True)
     args = parser.parse_args()
+    if args.target=='relay':return
     LAB.mkdir(parents=True, exist_ok=True)
     if args.target in ('desktop', 'beatport'):
         python = environment(args.uv, BASE / 'bootstrap/media-python',

@@ -17,6 +17,39 @@ public sealed class Track : System.ComponentModel.INotifyPropertyChanged
     public bool Intro { get=>_intro;set { if(_intro==value)return;_intro=value;PropertyChanged?.Invoke(this,new(nameof(Intro))); } }
     private bool _trash;
     public bool Trash { get=>_trash;set { if(_trash==value)return;_trash=value;PropertyChanged?.Invoke(this,new(nameof(Trash))); } }
+    private bool _ok;
+    public bool Ok { get=>_ok;set { if(_ok==value)return;_ok=value;PropertyChanged?.Invoke(this,new(nameof(Ok))); } }
+    private bool _melodic;
+    public bool Melodic { get=>_melodic;set { if(_melodic==value)return;_melodic=value;PropertyChanged?.Invoke(this,new(nameof(Melodic))); } }
+    private bool _abriss;
+    public bool Abriss { get=>_abriss;set { if(_abriss==value)return;_abriss=value;PropertyChanged?.Invoke(this,new(nameof(Abriss))); } }
+    private bool _kinky;
+    public bool Kinky { get=>_kinky;set { if(_kinky==value)return;_kinky=value;PropertyChanged?.Invoke(this,new(nameof(Kinky))); } }
+    private bool _goodvibes;
+    public bool GoodVibes { get=>_goodvibes;set { if(_goodvibes==value)return;_goodvibes=value;PropertyChanged?.Invoke(this,new(nameof(GoodVibes))); } }
+    private bool _depressed;
+    public bool Depressed { get=>_depressed;set { if(_depressed==value)return;_depressed=value;PropertyChanged?.Invoke(this,new(nameof(Depressed))); } }
+    private bool _remixbootleg;
+    public bool RemixBootleg { get=>_remixbootleg;set { if(_remixbootleg==value)return;_remixbootleg=value;PropertyChanged?.Invoke(this,new(nameof(RemixBootleg))); } }
+    private bool _dark;
+    public bool Dark { get=>_dark;set { if(_dark==value)return;_dark=value;PropertyChanged?.Invoke(this,new(nameof(Dark))); } }
+    private bool _uplifting;
+    public bool Uplifting { get=>_uplifting;set { if(_uplifting==value)return;_uplifting=value;PropertyChanged?.Invoke(this,new(nameof(Uplifting))); } }
+    private bool _oldschool;
+    public bool Oldschool { get=>_oldschool;set { if(_oldschool==value)return;_oldschool=value;PropertyChanged?.Invoke(this,new(nameof(Oldschool))); } }
+    private bool _classic;
+    public bool Classic { get=>_classic;set { if(_classic==value)return;_classic=value;PropertyChanged?.Invoke(this,new(nameof(Classic))); } }
+    private bool _party;
+    public bool Party { get=>_party;set { if(_party==value)return;_party=value;PropertyChanged?.Invoke(this,new(nameof(Party))); } }
+    private bool _chill;
+    public bool Chill { get=>_chill;set { if(_chill==value)return;_chill=value;PropertyChanged?.Invoke(this,new(nameof(Chill))); } }
+    private bool _banger;
+    public bool Banger { get=>_banger;set { if(_banger==value)return;_banger=value;PropertyChanged?.Invoke(this,new(nameof(Banger))); } }
+    private string _peerTrashNote="",_peerBangerNote="";
+    public string PeerTrashNote {get=>_peerTrashNote;set{if(_peerTrashNote==value)return;_peerTrashNote=value;PropertyChanged?.Invoke(this,new(nameof(PeerTrashNote)));}}
+    public string PeerBangerNote {get=>_peerBangerNote;set{if(_peerBangerNote==value)return;_peerBangerNote=value;PropertyChanged?.Invoke(this,new(nameof(PeerBangerNote)));}}
+    private IReadOnlyDictionary<Guid,bool> _collectionMarks=new Dictionary<Guid,bool>();
+    public IReadOnlyDictionary<Guid,bool> CollectionMarks {get=>_collectionMarks;set{_collectionMarks=value;PropertyChanged?.Invoke(this,new(nameof(CollectionMarks)));}}
     public string DisplayFormat=>Format.ToUpperInvariant();
     public string DisplayBitrate=>BitrateKbps is { } rate?$"{rate} kbps":"—";
     public double FileSizeMb=>FileSizeBytes/1_000_000.0;
@@ -29,6 +62,7 @@ public sealed class Track : System.ComponentModel.INotifyPropertyChanged
     public long FileSizeBytes { get; set; }
     public DateTime FileModifiedAtUtc { get; set; }
     public string Format { get; set; } = string.Empty;
+    public string? ContentHash {get;set;}
     public int DurationMs { get; set; }
     public int? BitrateKbps { get; set; }
     public int? SampleRateHz { get; set; }

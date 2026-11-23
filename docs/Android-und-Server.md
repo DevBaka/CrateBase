@@ -1,6 +1,24 @@
 # Cratebase auf Android – erster nativer Prototyp
 
+## Bibliothek, Player und gemeinsames Hören (Android 0.2.0)
+
+Im Bibliotheksmodus zuerst Quelle, Ordner oder Playlist sowie Suche und Metadatenfilter auswählen. **Im Raum spielen** verwendet diese Auswahl einschließlich Filtern für die Fortsetzung. Der separate Player zeigt RGB-Waveform, Transport und alle 15 Tags in fünf Reihen. Über **Bibliothek / Player** bleibt die Quellenwahl erreichbar.
+
+Die Session-Auswahl trennt eigene Wiedergabe vom gemeinsamen Raum. Android verwendet dafür seinen nativen Audioplayer und denselben Raumzustand wie Web und Desktop. **Privat** ist die Voreinstellung; nur bei ausdrücklich öffentlicher Präsenz werden Name, Hörstatus und gegebenenfalls der eigene Titel veröffentlicht. Die Musik des gemeinsamen Raums bleibt dessen Teilnehmern zugänglich.
+
+Am Desktop sitzt die Session-Auswahl unter dem Lautstärkeregler. Das Menü bietet Raumwechsel, Beitreten, Solo/Verlassen sowie ausklappbare Teilnehmer, Warteschlange und Linkimport. Verlassen stoppt nur den eigenen Raumplayer. Gemeinsames Hören benötigt den laufenden Cratebase-Server.
+
+Mit dem Einladungsrecht **Gemeinsame Playlisten bearbeiten** führen gesetzte Tags zu einer Kopie in der Shared Collection. Dabei bleiben die Tags des persönlichen Originals unverändert; dafür ist die gesonderte Hauptbibliothek-Synchronisierung zuständig.
+
 Die Desktop-App bleibt der Server und muss laufen. Android verwendet dieselbe SQLite-Bibliothek über eine authentifizierte HTTP-API. Es gibt keine zweite Collection, keinen Traktor-Abgleich auf dem Handy und keinen Cloud-Dienst.
+
+## Eigene Geräte im Hörraum (Android 0.2.1)
+
+Unter Desktop → Session → **Meine Audiogeräte** lassen sich aktive Geräte auswählen und ihre Player-Lautstärke ändern. Android meldet sich mit der bestehenden Serveranmeldung an. Im Web unter **Meine Geräte verbinden** einmal den fünf Minuten gültigen Einmalcode aus demselben Desktop-Menü eingeben. Danach gehören diese Browser-Sitzung, Desktop und angemeldete Android-Clients zur privaten Geräteauswahl. Der Browser erhält dabei keinen Server-Zugriffsschlüssel. Eine normale Höreinladung berechtigt nicht zum Zugriff auf persönliche Audiogeräte.
+
+Die Auswahl verlegt die Ausgabe des gemeinsamen Raums; andere Teilnehmer hören weiter auf ihren eigenen Geräten. Web und Handy können währenddessen Raumstatus, Zeitmarker und Tags anzeigen und bedienen. Der Lautstärkeregler im Web wirkt auf das ausgewählte eigene Gerät. Am Handy ist die Gerätewahl im Player erreichbar. Für private Einzelwiedergabe bleibt die bestehende Handy/PC-Übergabe verfügbar.
+
+Geräte müssen Cratebase geöffnet beziehungsweise den Android-Playerdienst aktiv haben. Nach 15 Sekunden ohne Meldung erscheinen sie offline. Die Auswahl startet nach einem Server-Neustart keine unbeaufsichtigte Wiedergabe. Browser können für den ersten Audiostart weiterhin einen ausdrücklichen Klick verlangen. Der Wechsel ist nicht samplegenau; das Ziel kann kurz puffern.
 
 ## Wiedergabegerät und Desktop-Fernsteuerung (Android 0.1.6)
 

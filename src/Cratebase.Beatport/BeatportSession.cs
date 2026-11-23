@@ -57,15 +57,30 @@ public sealed class BeatportSession : IDisposable
             || authorize.Headers.Location is not Uri location)
             throw new InvalidOperationException("Beatport hat die Anmeldung nicht freigegeben. Möglicherweise ist eine zusätzliche Browser-Bestätigung erforderlich.");
         var redirect = location.IsAbsoluteUri ? location : new Uri(Origin, location);
-        if (redirect.GetLeftPart(UriPartial.Path) != Redirect) throw new InvalidOperationException("Beatport lieferte ein unerwartetes Anmeldeziel.");
+        if (redirect.GetLeftPart(UriPartial.Path) != Redirect || redirect.UserInfo.Length != 0 || redirect.Fragment.Length != 0) throw new InvalidOperationException("Beatport lieferte ein unerwartetes Anmeldeziel.");
         var values = ParseQuery(redirect.Query);
-        if (!values.TryGetValue("state", out var returnedState) || returnedState != state) throw new InvalidOperationException("Beatport-Anmeldung konnte nicht sicher zugeordnet werden.");
+        // This is the Location header of our own HTTPS request in a fresh, isolated
+        // cookie session, with redirects disabled. It is not a browser callback or
+        // externally supplied authorization URL: the HTTP response binds it to the request.
+        // Some provider responses omit state. If supplied, it must still match exactly.
+        if (values.TryGetValue("state", out var returnedState) && returnedState != state)
+            throw new InvalidOperationException("Beatport gab einen abweichenden Anmeldestatus zurück. Anmeldung aus Sicherheitsgründen abgebrochen.");
+        if (values.ContainsKey("error")) throw new InvalidOperationException("Beatport hat die Freigabe nicht erteilt. Bitte erneut anmelden oder die erforderliche Bestätigung auf Beatport prüfen.");
         if (!values.TryGetValue("code", out var code) || string.IsNullOrWhiteSpace(code)) throw new InvalidOperationException("Beatport hat keinen Anmeldecode ausgegeben.");
         await Exchange(new() { ["grant_type"] = "authorization_code", ["code"] = code, ["client_id"] = clientId, ["redirect_uri"] = Redirect }, ct);
     }
     private static string Query(Dictionary<string,string> values) => string.Join('&', values.Select(p => Uri.EscapeDataString(p.Key) + "=" + Uri.EscapeDataString(p.Value)));
-    private static Dictionary<string,string> ParseQuery(string query) => query.TrimStart('?').Split('&', StringSplitOptions.RemoveEmptyEntries)
-        .Select(p => p.Split('=', 2)).ToDictionary(p => WebUtility.UrlDecode(p[0]), p => p.Length == 2 ? WebUtility.UrlDecode(p[1]) : "");
+    private static Dictionary<string,string> ParseQuery(string query)
+    {
+        var result=new Dictionary<string,string>(StringComparer.Ordinal);
+        foreach(var part in query.TrimStart('?').Split('&',StringSplitOptions.RemoveEmptyEntries))
+        {
+            var pair=part.Split('=',2);var key=WebUtility.UrlDecode(pair[0]);
+            if(!result.TryAdd(key,pair.Length==2?WebUtility.UrlDecode(pair[1]):""))
+                throw new InvalidOperationException("Beatport lieferte mehrdeutige Anmeldeparameter. Anmeldung abgebrochen.");
+        }
+        return result;
+    }
     private async Task Exchange(Dictionary<string,string> fields, CancellationToken ct)
     {
         using var body = new FormUrlEncodedContent(fields);

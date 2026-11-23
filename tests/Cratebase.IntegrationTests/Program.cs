@@ -9,6 +9,24 @@ using Cratebase.Import;
 using Cratebase.Scanning;
 using Cratebase.Tagging;
 
+if(args.Contains("--tagged-collection-checks")){await TaggedCollectionChecks.RunAsync();return;}
+if(args.Contains("--playlist-download-checks")){PlaylistDownloadChecks.Run();return;}
+if(args.Length==2&&args[0]=="--playlist-resolve-check")
+{
+    var loader=new Cratebase.Analysis.ListeningDownload(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"Cratebase","bootstrap","uv","uv.exe"));
+    var selection=await loader.ResolvePlaylistAsync(args[1],2,CancellationToken.None);
+    Console.WriteLine($"PASS: Actual playlist resolution returned {selection.Urls.Length} ordered entries.");return;
+}
+if(args.Contains("--shuffle-history-checks")){await ShuffleHistoryChecks.RunAsync();return;}
+if(args.Contains("--library-sort-ai-checks")){await ShuffleHistoryChecks.RunAsync(true);return;}
+if(args.Contains("--continuous-set-checks")){await ContinuousSetChecks.RunAsync();return;}
+if(args.Contains("--index-checks")){await IndexChecks.RunAsync();return;}
+if(args.Length==3&&args[0]=="--listening-download-check")
+{
+    var loader=new Cratebase.Analysis.ListeningDownload(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"Cratebase","bootstrap","uv","uv.exe"));
+    Console.WriteLine(await loader.DownloadAsync(args[1],args[2],new Cratebase.Server.ServerSettings().FfmpegPath,CancellationToken.None));return;
+}
+if(args.Contains("--listening-download-web-checks")){await CollabWebChecks.RunAsync(download:true);return;}
 if(args.Contains("--install-local-ai"))
 {
     using var ai=new Cratebase.Analysis.LocalPlaylistAi(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"Cratebase","ai"));
@@ -46,9 +64,19 @@ if(args.Length==3&&args[0]=="--real-stream-check")
 if(args.Length==2&&args[0]=="--audit-library") {LibraryAudit.Run(args[1]);return;}
 if(args.Length==3&&args[0] is "--preview-club-media" or "--export-club-media") {await ClubExportCli.RunAsync(args[1],args[2],args[0]=="--export-club-media");return;}
 
+if(args.Contains("--session-sources-checks")){await SessionSourcesChecks.RunAsync();return;}
+if(args.Contains("--personal-collection-checks")){await PersonalCollectionChecks.RunAsync();return;}
 if(args.Contains("--recorder-checks")) { RecorderChecks.Run(); return; }
+if(args.Contains("--recent-history-checks")){RecentHistoryChecks.Run();return;}
 if(args.Contains("--history-checks")){await HistoryAnalysisChecks.RunAsync();return;}
 if(args.Contains("--history-library-checks")){HistorySessionChecks.Run();return;}
+if(args.Contains("--collab-web-checks")||args.Contains("--serve-web-fixture")){await CollabWebChecks.RunAsync(args.Contains("--serve-web-fixture"));return;}
+if(args.Contains("--collaboration-checks")){await CollaborationChecks.RunAsync();return;}
+if(args.Contains("--collaboration-audio-checks")){await CollaborationChecks.RunAsync(true);return;}
+if(args.Contains("--collaboration-ui-checks")){CollaborationUiChecks.Run();return;}
+if(args.Contains("--collaboration-sync-checks")){await CollabSyncChecks.RunAsync();return;}
+if(args.Contains("--collaboration-internet-checks")){await CollabInternetChecks.RunAsync(args.Contains("--relay-only"));return;}
+if(args.Contains("--collaboration-access-checks")){await CollabAccessChecks.RunAsync();return;}
 if(args.Contains("--history-library-audit")){HistorySessionChecks.Audit();return;}
 if(args.Contains("--history-ui-checks")){HistoryUiChecks.Run(args.Length==3&&args[1]=="--report"?args[2]:null);return;}
 if(args.Contains("--history-player-checks")){HistoryPlayerChecks.Run();return;}
@@ -67,7 +95,14 @@ if(args.Contains("--playback-checks")) { MissingPlaybackChecks.Run(); return; }
 if(args.Contains("--club-export-checks")) {await ClubMediaExportChecks.RunAsync();return;}
 if(args.Contains("--server-checks")) {await ServerChecks.RunAsync();return;}
 if(args.Contains("--remote-playback-checks")) {RemotePlaybackChecks.Run();return;}
+if(args.Contains("--phrase-audio-checks")){await PhraseAudioChecks.RunAsync();return;}
+if(args.Contains("--set-video-ui-checks")){SetVideoUiChecks.Run();return;}
+if(args.Contains("--set-video-checks")){await SetVideoChecks.RunAsync();return;}
+if(args.Contains("--dj-setup-checks")){DjSetupChecks.Run();return;}
+if(args.Contains("--virtualdj-checks")){await VirtualDjChecks.RunAsync();return;}
+if(args.Contains("--phrase-checks")){PhraseChecks.Run();return;}
 if(args.Contains("--planning-checks")) {await PlanningChecks.RunAsync(args.Contains("--real-ai"),args.Contains("--ai-cpu"));return;}
+if(args.Contains("--planning-phrase-ui-checks")){PlanningUiChecks.Run(true);return;}
 if(args.Contains("--planning-ui-checks")) {PlanningUiChecks.Run();return;}
 if(args.Contains("--planning-native-playback-checks")) {PlanningUiChecks.RunNativePlayback();return;}
 if(args.Contains("--stem-checks")) {await StemChecks.RunAsync(args.Contains("--real-stems"));return;}

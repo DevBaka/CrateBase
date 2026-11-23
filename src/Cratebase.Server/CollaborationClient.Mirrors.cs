@@ -1,0 +1,71 @@
+using System.Text.Json;
+using Cratebase.Core.Models;
+using Cratebase.Import;
+namespace Cratebase.Server;
+public sealed partial class CollaborationClient
+{
+    public async Task ConnectSharedAsync(CollabConnection peer,CollabInvitation invitation,CollabHostInfo localHost,string? directory=null,CancellationToken ct=default)
+    {
+        if(invitation.SharedId is not {} shared||!invitation.Encrypted)throw new ArgumentException("Einladung ist keine gemeinsame Collection.");
+        var collection=await store.EnsureSharedAsync(shared,invitation.SharedName??"Gemeinsame Collection",directory,ct);
+        if(localHost.Addresses.Length==0)throw new InvalidOperationException("Kein LAN-/VPN-Netzwerk für die Rückverbindung gefunden.");
+        var existing=(await store.ReadAsync(ct)).Mirrors.Any(m=>m.CollectionId==shared&&m.PeerId==peer.Id);
+        if(!existing)await store.ChangeAsync(s=>{if(!s.Mirrors.Any(m=>m.CollectionId==shared)&&peer.Cached!=null)s.GroupOwners[shared]=peer.Cached.HostId;s.Mirrors.Add(new(shared,peer.Id));},ct);
+        var key=await store.InviteAsync(collection.RootId,Environment.MachineName,new(true,true,true,true),DateTime.UtcNow.AddDays(90),true,ct,true);
+        var libraryKey=invitation.GranularAccess?null:await store.InviteAsync(0,Environment.MachineName+" · Library",new(true,true,false,false),DateTime.UtcNow.AddDays(90),true,ct,true);
+        var reciprocal=new CollabInvitation(localHost.Addresses[0],key,Encrypted:true,Addresses:localHost.Addresses,Name:Environment.MachineName,SharedId:shared,SharedName:collection.Name,LibraryKey:libraryKey,GranularAccess:invitation.GranularAccess);
+        using var response=await Send(peer,"pair",ct,HttpMethod.Post,new CollabPairRequest(shared,reciprocal));
+        await ConnectLibraryAsync(peer,invitation,ct);
+    }
+    public async Task ConnectLibraryAsync(CollabConnection peer,CollabInvitation invitation,CancellationToken ct=default)
+    {
+        if(invitation.Access?.Length>16)throw new ArgumentException("Zu viele Freigaben in einer Einladung.");
+        foreach(var access in invitation.Access??[])await ConnectAsync(access.Name??"Freigegebene Quelle",access,false,ct);
+        if(invitation.LibraryKey!=null&&!(await store.ReadAsync(ct)).Connections.Any(p=>p.Key==invitation.LibraryKey))
+            await ConnectAsync((invitation.Name??peer.Name)+" · Library (lesen/kopieren)",invitation with{Key=invitation.LibraryKey,SharedId=null,SharedName=null,LibraryKey=null,Access=null},false,ct);
+    }
+    public async Task SyncMirrorsAsync(CollabConnection peer,CancellationToken ct=default)
+    {
+        var state=await store.ReadAsync(ct);var bindings=state.Mirrors.Where(m=>m.PeerId==peer.Id).ToArray();if(bindings.Length==0)return;
+        using var lease=await store.EnterFileSynchronizationAsync(ct);
+        var catalog=CachedCatalog(peer)??throw new InvalidOperationException("Gemeinsamer Katalog noch nicht verfügbar.");
+        if(!catalog.Rights.Download)throw new UnauthorizedAccessException("Gemeinsame Collection benötigt Kopierrecht.");
+        var errors=new List<string>();
+        foreach(var binding in bindings)
+        {
+            var collection=state.Collections.FirstOrDefault(c=>c.Id==binding.CollectionId&&c.Shared)??throw new KeyNotFoundException("Lokale gemeinsame Collection fehlt.");
+            var directory=collection.Directory??Collaboration.DefaultCollectionDirectory(collection.Name);Directory.CreateDirectory(directory);var inbox=await store.SharedInboxAsync(collection.RootId,ct);
+            for(var offset=0;;offset+=200)
+            {
+                var page=CachedPage(peer,catalog.RootId,offset);
+                foreach(var remote in page.Tracks)
+                {
+                    ct.ThrowIfCancellationRequested();if(remote.ContentHash is not {Length:64} hash||!hash.All(Uri.IsHexDigit)||remote.Missing)continue;
+                    state=await store.ReadAsync(ct);var identity=collection.Id.ToString("N")+":"+hash;
+                    if(state.SharedFiles.TryGetValue(identity,out var localId)&&await tracks.GetByIdAsync(localId,ct) is {} existing)
+                    {
+                        var root=(await roots.GetAllAsync(ct)).FirstOrDefault(r=>r.Id==existing.LibraryRootId);
+                        if(root!=null&&Path.GetFullPath(root.Path).Equals(Path.GetFullPath(directory),StringComparison.OrdinalIgnoreCase)&&File.Exists(LibraryServer.ContainedPath(root.Path,existing.RelativePath)))
+                        {await store.ChangeAsync(s=>s.ImportedTracks[catalog.HostId+":"+remote.Id]=localId,ct);await playlists.AddTracksAsync(inbox,[localId],ct);continue;}
+                    }
+                    try{var local=await ImportTrackAsync(peer,catalog,remote,directory,ct,sharedCollection:collection);await playlists.AddTracksAsync(inbox,[local.Id],ct);}
+                    catch(Exception ex) when(ex is IOException||ex is HttpRequestException {StatusCode:System.Net.HttpStatusCode.NotFound})
+                    {errors.Add(remote.Title+": "+ex.Message);await store.ChangeAsync(s=>s.Audit.Add(new(DateTime.UtcNow,peer.Name,"Gemeinsame Kopie noch nicht möglich: "+remote.Title+" · "+ex.Message,collection.RootId)),ct);}
+                }
+                if(offset+page.Tracks.Length>=page.Total||page.Tracks.Length==0)break;
+            }
+            await new TraktorNmlWriter(tracks,roots,playlists).ExportCollectionAsync(Path.Combine(directory,"Cratebase-"+Collaboration.SafeName(collection.Name)+".nml"),collection.RootId,ct);
+        }
+        await store.ChangeAsync(s=>{if(errors.Count==0)s.MirrorErrors.Remove(peer.Id);else s.MirrorErrors[peer.Id]=errors.Count+" Kopien ausstehend: "+string.Join("; ",errors.Take(3));},ct);
+    }
+    public async Task FlushReviewsAsync(CollabConnection peer,CancellationToken ct=default)
+    {
+        var state=await store.ReadAsync(ct);var prefix=peer.Id.ToString("N")+":";
+        foreach(var item in state.PendingReviews.Where(p=>p.Key.StartsWith(prefix,StringComparison.Ordinal)).Take(100))
+        {
+            var track=long.Parse(item.Key[prefix.Length..]);await PublishReviewAsync(peer,track,item.Value,ct);
+            await store.ChangeAsync(s=>{if(s.PendingReviews.TryGetValue(item.Key,out var current)&&JsonSerializer.Serialize(current)==JsonSerializer.Serialize(item.Value))s.PendingReviews.Remove(item.Key);},ct);
+            var host=peer.Cached?.HostId??CachedCatalog(peer)?.HostId;if(host is {} id)await ReviewsAsync(peer,id,track,ct);
+        }
+    }
+}

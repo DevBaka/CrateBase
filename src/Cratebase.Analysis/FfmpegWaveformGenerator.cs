@@ -7,10 +7,10 @@ using Cratebase.Core.Models;
 namespace Cratebase.Analysis;
 
 /// <summary>Streams signed 16-bit PCM from FFmpeg; keeps only three-band peaks, never writes beside the audio.</summary>
-public sealed class FfmpegWaveformGenerator(string executable="ffmpeg") : IWaveformGenerator
+public sealed class FfmpegWaveformGenerator(string executable="ffmpeg", int columnCount=1200) : IWaveformGenerator
 {
     private const int SampleRate=11025;
-    private const int ColumnCount=1200;
+
 
     public Task<WaveformData?> GenerateAsync(string absoluteFilePath,CancellationToken ct=default)
         => Task.Run(()=>GenerateCoreAsync(absoluteFilePath,ct),ct);
@@ -47,7 +47,7 @@ public sealed class FfmpegWaveformGenerator(string executable="ffmpeg") : IWavef
         }
     }
 
-    private static async Task<WaveformData?> ReadPeaksAsync(Stream pcm,CancellationToken ct)
+    private async Task<WaveformData?> ReadPeaksAsync(Stream pcm,CancellationToken ct)
     {
         var peaks=new List<WaveformColumn>();
         var buffer=new byte[32768];
@@ -75,7 +75,7 @@ public sealed class FfmpegWaveformGenerator(string executable="ffmpeg") : IWavef
         }
         if(group>0) peaks.Add(new(lowPeak,midPeak,highPeak));
         if(peaks.Count==0) return null;
-        var count=Math.Min(ColumnCount,peaks.Count);
+        var count=Math.Min(Math.Clamp(columnCount,1200,200000),peaks.Count);
         var columns=new WaveformColumn[count]; var maximum=0.000001f;
         for(var i=0;i<count;i++)
         {

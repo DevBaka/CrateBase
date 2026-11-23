@@ -11,7 +11,7 @@ public static class HistorySessionCatalog
     public static IReadOnlyList<string> DefaultFolders()
     {
         var ni=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments),"Native Instruments");
-        return Directory.Exists(ni)?Directory.GetDirectories(ni,"Traktor*").Select(p=>Path.Combine(p,"History")).Where(Directory.Exists).ToArray():[];
+        try{return Directory.Exists(ni)?Directory.GetDirectories(ni,"Traktor*").Select(p=>Path.Combine(p,"History")).Where(Directory.Exists).ToArray():[];}catch(IOException){return [];}catch(UnauthorizedAccessException){return [];}
     }
     public static IReadOnlyList<HistorySession> Discover(IEnumerable<string> folders)
     {

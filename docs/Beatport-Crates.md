@@ -48,3 +48,15 @@ dotnet run --project tests/Cratebase.Beatport.Tests -c Release
 ```
 
 Prüft Duplikate über Releases, getrennte Remixe/Artists, fehlende Laufzeiten, vorhandene Playlist-Tracks, persistente Hörhistorie, mehrseitige API-Antworten, abgelaufene Tokens, wiederholte Seiten, Subgenre-Verifikation und den Avalonia-Demo-Workflow im Headless-Renderer. Login-Tests prüfen Client-Konfiguration, Übermittlung der Zugangsdaten im Anfragekörper, Code-Austausch, Token-Refresh ohne erneute Passwortanmeldung, einmaligen Lese-Retry bei 401, redigierte Fehler, Abbruch und Zurückweisung unerwarteter Redirects bzw. OAuth-State-Werte. API-Tests verwenden simulierte Antworten; es werden keine Account-Änderungen vorgenommen. Ein gerendertes Demo-Bild liegt nach dem Test im temporären Verzeichnis unter `cratebase-beatport-preview.png`.
+
+### Korrektur der direkten Login-Antwort (19.11.2026)
+
+Die Zustandsprüfung unterscheidet einen fehlenden von einem abweichenden `state`.
+Im ausschließlich direkten HTTP-Ablauf wird ein fehlender Wert akzeptiert: Die
+Antwort gehört zur eigenen HTTPS-Anfrage in einer frischen Cookie-Sitzung und
+Redirects werden nicht verfolgt. Ein vorhandener Wert muss weiterhin exakt zum
+Anmeldeversuch passen. Dies ist ausdrücklich keine Regel für Browser-Callbacks
+oder vom Nutzer eingefügte Rücksprung-URLs. Ziel, Port, Benutzerinformationen,
+Fragment und doppelte Antwortparameter werden geprüft. Fehler und Anmeldecodes
+werden nicht protokolliert. Der konkrete Account-Login muss nach der Korrektur
+erneut getestet werden; ein erfolgreicher Live-Login wird damit nicht behauptet.

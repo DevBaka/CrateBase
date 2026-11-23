@@ -12,15 +12,18 @@ public sealed partial class WorkspaceWindow
     {
         if(ids.Count==0)return;
         if(_syncActive) { Status("Während des Abgleichs sind Änderungen gesperrt.");return; }
-        await _query.SetFlagAsync(ids,field,value);
+        await _query.SetFlagAsync(ids,field,value);await _query.RecordPersonalFlagAsync(ids,field,value);
         _updatingClub=true;
         try
         {
             foreach(var track in _panes.SelectMany(p=>p.Tracks).Concat(_player.CurrentTrack==null?Array.Empty<Track>():[_player.CurrentTrack]).Where(t=>ids.Contains(t.Id)))
-                switch(field) { case "club":track.ClubReady=value;break;case "extended":track.Extended=value;break;case "intro":track.Intro=value;break;case "trash":track.Trash=value;break; }
+                switch(field) { case "club":track.ClubReady=value;break;case "extended":track.Extended=value;break;case "intro":track.Intro=value;break;case "trash":track.Trash=value;break;case "banger":track.Banger=value;break;case "chill":track.Chill=value;break;case "ok":track.Ok=value;break;case "melodic":track.Melodic=value;break;case "abriss":track.Abriss=value;break;case "kinky":track.Kinky=value;break;case "goodvibes":track.GoodVibes=value;break;case "depressed":track.Depressed=value;break;case "remixbootleg":track.RemixBootleg=value;break;case "party":track.Party=value;break;case "classic":track.Classic=value;break;case "dark":track.Dark=value;break;case "uplifting":track.Uplifting=value;break;case "oldschool":track.Oldschool=value;break; }
         }
         finally { _updatingClub=false; }
-        foreach(var pane in _panes.Where(p=>p.Source.Kind==LibraryTargetKind.SmartPlaylist||p.Sort==field||p.Options.Filters.Any(f=>f.Field==field)||p.SearchField==field))await pane.ReloadAsync();
+        if(_server?.Collaboration is {} sharedStore)
+            foreach(var id in ids)try{await sharedStore.EnsureTaggedMembershipAsync(id,field,value);}catch(Exception ex) when(ex is System.IO.IOException or UnauthorizedAccessException){Status("Markierung gespeichert · gemeinsame Kopie ausstehend: "+ex.Message);}
+        if(field is "trash" or "banger")foreach(var id in ids)if(await _tracks.GetByIdAsync(id) is {} marked)await PublishCommunityFlagAsync(marked,field,value);
+        foreach(var pane in _panes.Where(p=>p.Source.Kind is LibraryTargetKind.SmartPlaylist or LibraryTargetKind.PersonalCollection||p.Sort==field||p.Options.Filters.Any(f=>f.Field==field)||p.SearchField==field))await pane.ReloadAsync();
         if(field=="club")await RefreshClub();
     }
 
@@ -75,7 +78,7 @@ public sealed partial class WorkspaceWindow
         void Add(MetadataFilter initial)
         {
             var row=new Grid {ColumnDefinitions=new("210,220,*,Auto"),ColumnSpacing=8};
-            var field=new ComboBox {ItemsSource=TrackMetadata.Fields,SelectedItem=TrackMetadata.Get(initial.Field),HorizontalAlignment=HorizontalAlignment.Stretch};
+            var field=new ComboBox {ItemsSource=TrackMetadata.Fields.Where(f=>vm.Source.Kind!=LibraryTargetKind.ClubCollection||f.Key!="club").ToArray(),SelectedItem=TrackMetadata.Get(initial.Field),HorizontalAlignment=HorizontalAlignment.Stretch};
             var comparison=new ComboBox {HorizontalAlignment=HorizontalAlignment.Stretch};var value=new TextBox {Text=initial.Value,PlaceholderText="Wert"};
             void Operators(MetadataOperator preferred)
             {var choices=TrackMetadata.Operators(((MetadataField)field.SelectedItem!).Kind).Select(o=>new OperatorChoice(o)).ToArray();comparison.ItemsSource=choices;comparison.SelectedItem=choices.FirstOrDefault(c=>c.Value==preferred)??choices[0];}
@@ -101,8 +104,10 @@ public sealed partial class WorkspaceWindow
 
     private async Task ViewOptionsAsync()
     {
-        var dialog=Dialog("Ansicht · UI-Skalierung",500,230);var content=new StackPanel {Margin=new Thickness(20),Spacing=16};
+        var dialog=Dialog("Ansicht · Tracklisten & UI-Skalierung",500,310);var content=new StackPanel {Margin=new Thickness(20),Spacing=16};
         content.Children.Add(new TextBlock {Text="Kleinere Skalierung zeigt mehr Tracks und Bedienelemente im Hauptfenster.",TextWrapping=TextWrapping.Wrap});
+        var lists=new ComboBox{ItemsSource=new[]{"Eine Trackliste","Zwei unabhängige Tracklisten"},SelectedIndex=_settings.DualPane?1:0,HorizontalAlignment=HorizontalAlignment.Stretch};
+        lists.SelectionChanged+=async(_,_)=>{_settings.DualPane=lists.SelectedIndex==1;ApplySplit();if(_settings.DualPane)await _panes[1].ReloadAsync();await SaveSettings();};content.Children.Add(lists);
         var value=new TextBlock {Text=$"{_settings.UiScalePercent:0} %"};content.Children.Add(value);
         var scale=new Slider {Minimum=70,Maximum=125,TickFrequency=5,IsSnapToTickEnabled=true,Value=_settings.UiScalePercent};
         scale.PropertyChanged+=(_,e)=> {if(e.Property!=Slider.ValueProperty)return;_settings.UiScalePercent=scale.Value;_uiScale.ScaleX=_uiScale.ScaleY=scale.Value/100;value.Text=$"{scale.Value:0} %";};content.Children.Add(scale);

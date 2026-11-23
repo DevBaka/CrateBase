@@ -43,7 +43,7 @@ public sealed partial class SetArtworkWindow : Window
     private readonly TextBlock _frameInfo=new(){TextWrapping=TextWrapping.Wrap};
     private SetVideoFrame? _selected;
     private Bitmap? _image;
-    public SetArtworkWindow(string directory,string ffmpeg,string source="",string tracklist="")
+    public SetArtworkWindow(string directory,string ffmpeg,string source="",string tracklist="",Action? pauseLibrary=null)
     {
         _directory=directory;_ai=new(Path.Combine(directory,"ai"));_frames=new(ffmpeg);_video.Text=source;_tracks.Text=tracklist;
         Title="Thumbnail & Titel · Set-Veröffentlichung";Width=1280;Height=880;MinWidth=950;MinHeight=680;WindowStartupLocation=WindowStartupLocation.CenterOwner;
@@ -51,6 +51,7 @@ public sealed partial class SetArtworkWindow : Window
         var editor=new StackPanel{Spacing=8};
         editor.Children.Add(new TextBlock{Text="Thumbnail & Titel",FontSize=22,FontWeight=FontWeight.Bold});
         editor.Children.Add(new TextBlock{Text="Texte und Bilder frei gestalten. Titel-KI liefert Text und Farben; die zusätzliche Bild-KI erzeugt Varianten deines Frames. Die automatische Frame-Auswahl prüft Helligkeit und Detail.",TextWrapping=TextWrapping.Wrap,FontSize=12});
+        editor.Children.Add(Action("Video schneiden & gestalten …",()=>{new SetVideoWindow(directory,ffmpeg,_video.Text??"",_tracks.Text??"",pauseLibrary:pauseLibrary).Show(this);return Task.CompletedTask;}));
         editor.Children.Add(_video);editor.Children.Add(Action("Video auswählen …",PickAsync));editor.Children.Add(Action("Gute Frames suchen",FindAsync));
         var position=new WrapPanel();position.Children.Add(new TextBlock{Text="Zeit in Sekunden: ",VerticalAlignment=VerticalAlignment.Center});position.Children.Add(_second);position.Children.Add(Action("Frame holen",ExtractAsync));editor.Children.Add(position);
         editor.Children.Add(new TextBlock{Text="Thema & Stil"});editor.Children.Add(_brief);editor.Children.Add(_style);editor.Children.Add(_brand);

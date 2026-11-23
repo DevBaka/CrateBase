@@ -4,7 +4,7 @@ using Dapper;
 
 namespace Cratebase.Data.Repositories;
 
-public sealed class PlaylistRepository(SqliteConnectionFactory connectionFactory) : IPlaylistRepository
+public sealed partial class PlaylistRepository(SqliteConnectionFactory connectionFactory) : IPlaylistRepository
 {
     internal const string ClubNodesSql="WITH RECURSIVE club_nodes(id) AS (SELECT CAST(json AS INTEGER) FROM workspace_state WHERE key='club-playlist-root' UNION ALL SELECT p.id FROM playlist_node p JOIN club_nodes c ON p.parent_id=c.id) SELECT id FROM club_nodes";
     public async Task<long> EnsureClubRootAsync(CancellationToken ct=default)

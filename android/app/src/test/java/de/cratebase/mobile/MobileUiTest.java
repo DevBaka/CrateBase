@@ -14,6 +14,18 @@ import static org.junit.Assert.*;
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk=35)
 public final class MobileUiTest {
+    @Test public void playerModeHidesBrowserAndShowsAllTagRows()throws Exception{
+        org.robolectric.Shadows.shadowOf(RuntimeEnvironment.getApplication()).declareComponentUnbindable(new android.content.ComponentName(RuntimeEnvironment.getApplication(),PlaybackService.class));
+        try(org.robolectric.android.controller.ActivityController<MainActivity> activity=Robolectric.buildActivity(MainActivity.class).setup()){
+            org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog().dismiss();
+            java.lang.reflect.Method mode=MainActivity.class.getDeclaredMethod("setMediaMode",boolean.class);mode.setAccessible(true);mode.invoke(activity.get(),true);
+            java.lang.reflect.Field browser=MainActivity.class.getDeclaredField("browserBox"),tags=MainActivity.class.getDeclaredField("tagBox");browser.setAccessible(true);tags.setAccessible(true);
+            assertEquals(android.view.View.GONE,((android.view.View)browser.get(activity.get())).getVisibility());
+            android.widget.LinearLayout grid=(android.widget.LinearLayout)tags.get(activity.get());assertEquals(android.view.View.VISIBLE,grid.getVisibility());assertEquals(6,grid.getChildCount());
+            for(int i=0;i<5;i++)assertEquals(3,((android.view.ViewGroup)grid.getChildAt(i)).getChildCount());
+            mode.invoke(activity.get(),false);assertEquals(android.view.View.VISIBLE,((android.view.View)browser.get(activity.get())).getVisibility());
+        }
+    }
     @Test public void setupScreenOpensWithoutAnAccount(){
         // Robolectric's default binder uses a null ComponentName; model an unavailable service instead.
         org.robolectric.Shadows.shadowOf(RuntimeEnvironment.getApplication()).declareComponentUnbindable(new android.content.ComponentName(RuntimeEnvironment.getApplication(),PlaybackService.class));

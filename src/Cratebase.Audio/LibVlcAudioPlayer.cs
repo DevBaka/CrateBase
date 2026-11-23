@@ -17,6 +17,7 @@ public sealed class LibVlcAudioPlayer : IAudioPlayer
     private readonly LibVLC _libVlc = new();
     private readonly MediaPlayer _mediaPlayer;
     private Media? _currentMedia;
+    private StreamMediaInput? _streamInput;
     private bool _disposed;
     private readonly bool _enableVideo;
 
@@ -55,9 +56,18 @@ public sealed class LibVlcAudioPlayer : IAudioPlayer
     {
         _mediaPlayer.Stop();
         _currentMedia?.Dispose();
+        _streamInput?.Dispose();_streamInput=null;
         _currentMedia = new Media(_libVlc, absoluteFilePath, FromType.FromPath);
         if(!_enableVideo)_currentMedia.AddOption(":no-video");
         _mediaPlayer.Media = _currentMedia;
+    }
+
+    /// <summary>Authenticated peer HTTP is opened by our client, never via a key in the URL.</summary>
+    public void LoadStream(Stream stream)
+    {
+        _mediaPlayer.Stop();_currentMedia?.Dispose();_streamInput?.Dispose();
+        _streamInput=new StreamMediaInput(stream);_currentMedia=new Media(_libVlc,_streamInput);
+        _currentMedia.AddOption(":no-video");_mediaPlayer.Media=_currentMedia;
     }
 
     public void Play() => _mediaPlayer.Play();
@@ -78,6 +88,7 @@ public sealed class LibVlcAudioPlayer : IAudioPlayer
         _disposed = true;
         _mediaPlayer.Dispose();
         _currentMedia?.Dispose();
+        _streamInput?.Dispose();
         _libVlc.Dispose();
     }
 }

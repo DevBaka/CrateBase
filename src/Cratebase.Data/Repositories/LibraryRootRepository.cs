@@ -7,11 +7,12 @@ namespace Cratebase.Data.Repositories;
 public sealed class LibraryRootRepository(SqliteConnectionFactory connectionFactory) : ILibraryRootRepository
 {
     private const string SelectColumns = """
-        id AS Id, path AS Path, label AS Label,
+        id AS Id, path AS Path, label AS Label, session_cache AS SessionCache,
         watch_enabled AS WatchEnabled, last_scanned_at AS LastScannedAtUtc,
         traktor_volume AS TraktorVolume, traktor_dir_prefix AS TraktorDirPrefix
         """;
 
+    public async Task MarkSessionCacheAsync(long id,CancellationToken ct=default){using var connection=connectionFactory.CreateConnection();await connection.ExecuteAsync(new CommandDefinition("UPDATE library_root SET session_cache=1,watch_enabled=0 WHERE id=@id",new{id},cancellationToken:ct));}
     public async Task<IReadOnlyList<LibraryRoot>> GetAllAsync(CancellationToken ct = default)
     {
         using var connection = connectionFactory.CreateConnection();

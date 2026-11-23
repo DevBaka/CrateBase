@@ -4,11 +4,23 @@ using Dapper;
 
 namespace Cratebase.Data.Repositories;
 
-public sealed class LibraryQuery(SqliteConnectionFactory factory) : ILibraryQuery
+public sealed partial class LibraryQuery(SqliteConnectionFactory factory) : ILibraryQuery
 {
+    public async Task<IReadOnlyCollection<long>> ContainedIdsAsync(LibraryTarget source,IReadOnlyCollection<long> ids,CancellationToken ct=default)
+    {
+        var request=await ResolveAsync(new(source),ct);using var connection=factory.CreateConnection();var found=new List<long>();
+        foreach(var chunk in ids.Distinct().Chunk(400))
+        {var (filter,args)=Filter(request);args.Add("containedIds",chunk);found.AddRange(await connection.QueryAsync<long>(new CommandDefinition($"SELECT t.id {filter} AND t.id IN @containedIds",args,cancellationToken:ct)));}return found;
+    }
+    public async Task<bool> ContainsAsync(LibraryTarget source,long trackId,CancellationToken ct=default)
+    {
+        var request=await ResolveAsync(new(source),ct);var (filter,args)=Filter(request);args.Add("containsId",trackId);
+        using var connection=factory.CreateConnection();
+        return await connection.ExecuteScalarAsync<bool>(new CommandDefinition($"SELECT EXISTS(SELECT 1 {filter} AND t.id=@containsId)",args,cancellationToken:ct));
+    }
     private static readonly IReadOnlyDictionary<string,string> Columns=new Dictionary<string,string>
     {
-        ["club"]="t.club_ready",["extended"]="t.extended",["intro"]="t.intro",["trash"]="t.trash",["title"]="COALESCE(NULLIF(t.title,''),t.relative_path)",["artist"]="t.artist",["album"]="t.album",["albumartist"]="t.album_artist",["tracknumber"]="t.track_number",
+        ["club"]="t.club_ready",["extended"]="t.extended",["intro"]="t.intro",["trash"]="t.trash",["banger"]="t.banger",["chill"]="t.chill",["ok"]="t.ok",["melodic"]="t.melodic",["abriss"]="t.abriss",["kinky"]="t.kinky",["goodvibes"]="t.goodvibes",["depressed"]="t.depressed",["remixbootleg"]="t.remixbootleg",["party"]="t.party",["classic"]="t.classic",["dark"]="t.dark",["uplifting"]="t.uplifting",["oldschool"]="t.oldschool",["title"]="COALESCE(NULLIF(t.title,''),t.relative_path)",["artist"]="t.artist",["album"]="t.album",["albumartist"]="t.album_artist",["tracknumber"]="t.track_number",
         ["bpm"]="t.bpm",["key"]="t.musical_key",["duration"]="t.duration_ms/1000.0",["format"]="t.format",["bitrate"]="t.bitrate_kbps",["samplerate"]="t.sample_rate_hz",["channels"]="t.channels",["filesize"]="t.file_size/1000000.0",
         ["genre"]="t.genre_raw",["subgenre"]="t.sub_genre",["year"]="t.year",["rating"]="t.rating",["playcount"]="t.play_count",["comment"]="t.comment",["comment2"]="t.comment2",["color"]="t.color_tag",["lastplayed"]="t.last_played_at",["added"]="t.date_added",["modified"]="t.date_modified",["filemodified"]="t.file_mtime",["missing"]="t.missing_since",["path"]="t.relative_path",["availability"]="CASE WHEN t.missing_since IS NOT NULL THEN 'Datei nicht erreichbar' ELSE '' END"
     };
@@ -20,9 +32,11 @@ public sealed class LibraryQuery(SqliteConnectionFactory factory) : ILibraryQuer
         var clauses = new List<string> { "1=1" };
         if(query.Source.Kind==LibraryTargetKind.UnreachableFiles)clauses.Add("t.missing_since IS NOT NULL");
         if (query.Source.Kind == LibraryTargetKind.ClubCollection) clauses.Add("t.club_ready=1");
+        if(query.Source.Kind is LibraryTargetKind.ClubCollection or LibraryTargetKind.ClubUnsorted)
+            clauses.Add("(t.content_sha256 IS NULL OR NOT EXISTS(SELECT 1 FROM track duplicate WHERE duplicate.content_sha256=t.content_sha256 AND duplicate.club_ready=1 AND ((duplicate.missing_since IS NULL AND t.missing_since IS NOT NULL) OR ((duplicate.missing_since IS NULL)=(t.missing_since IS NULL) AND duplicate.id<t.id))))");
         if (query.Source.Kind == LibraryTargetKind.ClubUnsorted)
             clauses.Add($"t.club_ready=1 AND NOT EXISTS(SELECT 1 FROM playlist_track pt JOIN ({PlaylistRepository.ClubNodesSql}) c ON c.id=pt.playlist_node_id WHERE pt.track_id=t.id)");
-        if (query.Source.Kind == LibraryTargetKind.TraktorCollection)
+        if (query.Source.Kind == LibraryTargetKind.TraktorCollection||query.Source.TraktorOnly)
             clauses.Add("t.id IN (SELECT CAST(imported.value AS INTEGER) FROM workspace_state s, json_each(s.json) imported WHERE s.key='traktor-collection-track-ids')");
         if (query.Source.Kind is LibraryTargetKind.Playlist or LibraryTargetKind.PlaylistFolder)
         {
@@ -32,10 +46,18 @@ public sealed class LibraryQuery(SqliteConnectionFactory factory) : ILibraryQuer
                 ? "EXISTS (SELECT 1 FROM playlist_track pt WHERE pt.track_id=t.id AND pt.playlist_node_id=@playlist)"
                 : "t.id IN (WITH RECURSIVE nodes(id) AS (SELECT @playlist UNION ALL SELECT p.id FROM playlist_node p JOIN nodes n ON p.parent_id=n.id) SELECT pt.track_id FROM playlist_track pt JOIN nodes n ON n.id=pt.playlist_node_id)");
         }
+        if(query.TrackId is {} only){clauses.Add("t.id=@onlyTrack");args.Add("onlyTrack",only);}
+        if(query.Source.Kind==LibraryTargetKind.PersonalCollection)
+        {
+            clauses.Add(PersonalMembershipSql);
+            clauses.Add("(t.content_sha256 IS NULL OR NOT EXISTS(SELECT 1 FROM track other JOIN library_root other_root ON other_root.id=other.library_root_id WHERE other.content_sha256=t.content_sha256 AND EXISTS(SELECT 1 FROM personal_track_tag own JOIN track marked ON marked.id=own.track_id WHERE marked.content_sha256=other.content_sha256) AND ((other.missing_since IS NULL AND t.missing_since IS NOT NULL) OR ((other.missing_since IS NULL)=(t.missing_since IS NULL) AND (other_root.session_cache<r.session_cache OR (other_root.session_cache=r.session_cache AND other.id<t.id))))))");
+        }
+        if(query.Source.Kind==LibraryTargetKind.Collection)clauses.Add("r.session_cache=0");
         if (query.Source.Kind == LibraryTargetKind.Directory)
         {
+            clauses.Add("instr('/' || replace(t.relative_path,'\\','/') || '/', '/../')=0 AND instr('/' || replace(t.relative_path,'\\','/') || '/', '/./')=0 AND instr(replace(r.path,'\\','/') || '/', '/../')=0");
             args.Add("directory", System.IO.Path.GetFullPath(query.Source.Path!).TrimEnd('\\', '/').Replace('\\', '/') + "/");
-            clauses.Add("rtrim(replace(r.path,'\\','/'),'/') || '/' || t.relative_path LIKE @directory || '%' ESCAPE '~'");
+            clauses.Add("rtrim(replace(r.path,'\\','/'),'/') || '/' || replace(t.relative_path,'\\','/') LIKE @directory || '%' ESCAPE '~'");
             // Escape LIKE metacharacters in physical paths.
             args.Add("directory", ((string)args.Get<string>("directory")).Replace("~", "~~").Replace("%", "~%").Replace("_", "~_"));
         }
@@ -80,7 +102,8 @@ public sealed class LibraryQuery(SqliteConnectionFactory factory) : ILibraryQuer
             destination.Add($"{expression} {operation} @{parameter}");
         }
         if(smartClauses.Count>0)clauses.Add("("+string.Join(query.SmartMatchAny?" OR ":" AND ",smartClauses)+")");
-        return ("FROM track t JOIN library_root r ON r.id=t.library_root_id WHERE " + string.Join(" AND ", clauses), args);
+        var where=string.Join(" AND ",clauses);if(query.Source.Kind==LibraryTargetKind.PersonalCollection)where=PersonalProjection(where);
+        return ("FROM track t JOIN library_root r ON r.id=t.library_root_id WHERE "+where,args);
     }
 
     private async Task<TrackQuery> ResolveAsync(TrackQuery query,CancellationToken ct)
@@ -105,8 +128,15 @@ public sealed class LibraryQuery(SqliteConnectionFactory factory) : ILibraryQuer
             ?query.Source.Kind==LibraryTargetKind.Playlist?$"(SELECT position FROM playlist_track WHERE track_id=t.id AND playlist_node_id=@playlist) {direction}":$"t.artist COLLATE NOCASE {direction}, t.title COLLATE NOCASE {direction}"
             :$"{Column(query.Sort)} {(TrackMetadata.Get(query.Sort).Kind==MetadataKind.Text?"COLLATE NOCASE":"")} {direction}";
         args.Add("limit", Math.Clamp(query.Limit, 1, 2000)); args.Add("offset", Math.Max(0, query.Offset));
-        var result = await connection.QueryAsync<Track>(new CommandDefinition($"SELECT {TrackRepository.SelectColumns} {filter} ORDER BY {order}, t.id LIMIT @limit OFFSET @offset", args, cancellationToken: ct));
+        var columns=query.Source.Kind==LibraryTargetKind.PersonalCollection?PersonalProjection(TrackRepository.SelectColumns):TrackRepository.SelectColumns;if(query.Source.Kind==LibraryTargetKind.PersonalCollection)order=PersonalProjection(order);
+        var result = await connection.QueryAsync<Track>(new CommandDefinition($"SELECT {columns} {filter} ORDER BY {order}, t.id LIMIT @limit OFFSET @offset", args, cancellationToken: ct));
         return result.ToList();
+    }
+    public async Task<bool> MatchesAsync(TrackQuery request,long id,CancellationToken ct=default)
+    {
+        request=await ResolveAsync(request,ct);var (sql,args)=Filter(request);args.Add("matchId",id);
+        using var connection=factory.CreateConnection();
+        return await connection.ExecuteScalarAsync<long>(new CommandDefinition("SELECT EXISTS(SELECT 1 "+sql+" AND t.id=@matchId)",args,cancellationToken:ct))!=0;
     }
 
     public async Task<TrackTotals> TotalsAsync(TrackQuery query, CancellationToken ct = default)
@@ -117,12 +147,22 @@ public sealed class LibraryQuery(SqliteConnectionFactory factory) : ILibraryQuer
         return await connection.QuerySingleAsync<TrackTotals>(new CommandDefinition($"SELECT COUNT(*) AS Count, COALESCE(SUM(t.file_size),0) AS Bytes, COALESCE(SUM(t.duration_ms),0) AS DurationMs, COALESCE(SUM(CASE WHEN t.file_size=0 THEN 1 ELSE 0 END),0) AS UnknownSizes {filter}", args, cancellationToken: ct));
     }
 
+    private const string PersonalMembershipSql="EXISTS(SELECT 1 FROM personal_track_tag own JOIN track marked ON marked.id=own.track_id WHERE own.track_id=t.id OR (marked.content_sha256 IS NOT NULL AND marked.content_sha256=t.content_sha256))";
+    private static string PersonalFlagSql(string field)=>"EXISTS(SELECT 1 FROM personal_track_tag own JOIN track marked ON marked.id=own.track_id WHERE own.field='"+field+"' AND (own.track_id=t.id OR (marked.content_sha256 IS NOT NULL AND marked.content_sha256=t.content_sha256)))";
+    private static string PersonalProjection(string sql){foreach(var field in TrackMetadata.Fields.Where(f=>f.Kind==MetadataKind.Boolean))sql=sql.Replace(Column(field.Key),PersonalFlagSql(field.Key));return sql;}
+    public async Task RecordPersonalFlagAsync(IReadOnlyCollection<long> ids,string field,bool value,CancellationToken ct=default)
+    {
+        if(TrackMetadata.Get(field).Kind!=MetadataKind.Boolean)throw new ArgumentException("Keine Track-Markierung.");
+        using var connection=factory.CreateConnection();using var transaction=connection.BeginTransaction();
+        foreach(var id in ids.Distinct())await connection.ExecuteAsync(new CommandDefinition(value?"INSERT OR IGNORE INTO personal_track_tag(track_id,field) SELECT id,@field FROM track WHERE id=@id":"DELETE FROM personal_track_tag WHERE field=@field AND (track_id=@id OR track_id IN(SELECT copy.id FROM track copy JOIN track selected ON selected.id=@id AND selected.content_sha256 IS NOT NULL AND copy.content_sha256=selected.content_sha256))",new{id,field},transaction,cancellationToken:ct));
+        transaction.Commit();
+    }
     public async Task SetClubReadyAsync(IReadOnlyCollection<long> ids, bool value, CancellationToken ct = default)
         => await SetFlagAsync(ids,"club",value,ct);
 
     public async Task SetFlagAsync(IReadOnlyCollection<long> ids,string field,bool value,CancellationToken ct=default)
     {
-        if(field is not ("club" or "extended" or "intro" or "trash")) throw new ArgumentException("Dieses Feld ist keine Track-Markierung.");
+        if(field is not ("club" or "extended" or "intro" or "trash" or "banger" or "chill" or "ok" or "melodic" or "abriss" or "kinky" or "goodvibes" or "depressed" or "remixbootleg" or "party" or "classic" or "dark" or "uplifting" or "oldschool")) throw new ArgumentException("Dieses Feld ist keine Track-Markierung.");
         using var connection = factory.CreateConnection();
         using var transaction = connection.BeginTransaction();
         foreach (var chunk in ids.Chunk(400))

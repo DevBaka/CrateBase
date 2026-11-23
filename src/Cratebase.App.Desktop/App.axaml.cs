@@ -17,6 +17,7 @@ namespace Cratebase.App.Desktop;
 public partial class App : Application
 {
     private IAudioPlayer? _audioPlayer;
+    private Services.CollabLinkActivation? _collabLinks;
 
     public override void Initialize()
     {
@@ -60,13 +61,17 @@ public partial class App : Application
             var stripes = new TraktorStripeWaveformSource(new TraktorAnalysisLookup(workspaceState, libraryRootRepository));
             var player = new WorkspacePlayer(_audioPlayer, libraryRootRepository, waveformGenerator, waveformCache, stripes, trackRepository);
             var server = new Cratebase.Server.LibraryServer(trackRepository, libraryRootRepository, playlistRepository, libraryQuery,
-                targetActions, favoriteProfileStore, Path.Combine(GetAppDirectory(), "stream-cache"), new LibraryRevision(connectionFactory),new Services.DesktopPlaybackBridge(player));
+                targetActions, favoriteProfileStore, Path.Combine(GetAppDirectory(), "stream-cache"), new LibraryRevision(connectionFactory),new Services.DesktopPlaybackBridge(player),workspaceState);
             var recorder = new MainViewModel(trackRepository, libraryRootRepository, playlistRepository, libraryScanner,
                 _audioPlayer, traktorImporter, tagReader, waveformGenerator, waveformCache, quickAccessStore,
                 favoriteProfileStore, nmlExporter, audioRecorder, nowPlayingReader, subscribePlaybackEvents: false);
             var mainWindow = new WorkspaceWindow(trackRepository, libraryRootRepository, playlistRepository, libraryQuery,
                 targetActions, sync, workspaceState, favoriteProfileStore, quickAccessStore, libraryScanner, tagReader, player, recorder, (FfmpegAudioRecorder)audioRecorder,new ClubMediaExporter(libraryRootRepository,libraryQuery,sync),server,cuePointRepository);
             desktop.MainWindow = mainWindow;
+            Services.CollabLinkActivation.Register();
+            _collabLinks=new(link=>Avalonia.Threading.Dispatcher.UIThread.Post(async()=>await mainWindow.OpenCollabInvitationAsync(link)));
+            if(Services.CollabLinkActivation.Invitation(desktop.Args??[]) is {} incoming)mainWindow.Opened+=(_,_)=>Avalonia.Threading.Dispatcher.UIThread.Post(async()=>await mainWindow.OpenCollabInvitationAsync(incoming));
+            mainWindow.Closed+=(_,_)=>_collabLinks?.Dispose();
             desktop.ShutdownRequested += (_, _) => _audioPlayer.Dispose();
         }
 

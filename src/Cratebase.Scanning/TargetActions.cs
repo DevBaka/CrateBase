@@ -62,6 +62,18 @@ public sealed class TargetActions(ITrackRepository tracks, ILibraryRootRepositor
                 await query.SetFlagAsync([copy.Id],"extended",track.Extended,CancellationToken.None);
                 await query.SetFlagAsync([copy.Id],"intro",track.Intro,CancellationToken.None);
                 await query.SetFlagAsync([copy.Id],"trash",track.Trash,CancellationToken.None);
+                await query.SetFlagAsync([copy.Id],"banger",track.Banger,CancellationToken.None);
+                await query.SetFlagAsync([copy.Id],"chill",track.Chill,CancellationToken.None);
+                await query.SetFlagAsync([copy.Id],"ok",track.Ok,CancellationToken.None);
+                await query.SetFlagAsync([copy.Id],"melodic",track.Melodic,CancellationToken.None);
+                await query.SetFlagAsync([copy.Id],"abriss",track.Abriss,CancellationToken.None);
+                await query.SetFlagAsync([copy.Id],"kinky",track.Kinky,CancellationToken.None);
+                await query.SetFlagAsync([copy.Id],"goodvibes",track.GoodVibes,CancellationToken.None);
+                await query.SetFlagAsync([copy.Id],"depressed",track.Depressed,CancellationToken.None);
+                await query.SetFlagAsync([copy.Id],"remixbootleg",track.RemixBootleg,CancellationToken.None);
+                await query.SetFlagAsync([copy.Id],"party",track.Party,CancellationToken.None);
+                await query.SetFlagAsync([copy.Id],"classic",track.Classic,CancellationToken.None);
+
                 progress?.Report(new(i + 1, selection.Count, Path.GetFileName(destination)));
             }
             catch (OperationCanceledException) { throw; }

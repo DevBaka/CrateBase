@@ -19,7 +19,7 @@ public sealed class SqliteConnectionFactory
         _connectionString = new SqliteConnectionStringBuilder
         {
             DataSource = databasePath,
-            Cache = SqliteCacheMode.Shared,
+            Cache = SqliteCacheMode.Private,
         }.ToString();
     }
 

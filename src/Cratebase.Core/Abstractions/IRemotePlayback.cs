@@ -6,6 +6,7 @@ public sealed record RemotePlaybackCommand(string Action,long? PositionMs=null,d
 public sealed record RemotePlaybackLoad(long[] Ids,int Index=0,long PositionMs=0,bool Playing=true);
 public interface IRemotePlayback
 {
+    Task FollowRoomAsync(Track? track,string? playbackPath,double positionMs,bool playing,Func<RemotePlaybackCommand,CancellationToken,Task>? control,CancellationToken ct)=>Task.CompletedTask;
     Task<RemotePlaybackState> ReadAsync(CancellationToken ct);
     Task LoadAsync(IReadOnlyList<Track> queue,int index,long positionMs,bool playing,CancellationToken ct);
     Task CommandAsync(RemotePlaybackCommand command,CancellationToken ct);

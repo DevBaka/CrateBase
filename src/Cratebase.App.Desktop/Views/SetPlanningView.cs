@@ -42,7 +42,9 @@ public sealed partial class SetPlanningView : UserControl, IDisposable
     private readonly TextBox _brief=new() {PlaceholderText="Thema: depressiver Hardstyle, Wasted Penguinz …",Width=330};
     private readonly NumericUpDown _minutes=new() {Minimum=5,Maximum=1440,Value=60,Width=65,ShowButtonSpinner=false};
     private readonly NumericUpDown _step=new() {Minimum=0,Maximum=50,Value=4,Width=60,ShowButtonSpinner=false};
+    private readonly ComboBox _energyFlow=new(){Name="SetEnergyFlow",ItemsSource=new[]{"Ausgewogen","Durchgehend steigern","Aufbauen und abbauen","Abwechslungsreiche Wellen"},SelectedIndex=0,Width=205};
     private readonly CheckBox _openFormat=new() {Content="Genre-Wechsel erlauben"};
+    private readonly CheckBox _autoPhrases=new() {Content="Übergänge anschließend analysieren",IsChecked=true};
     private readonly CheckBox _online=new() {Content="Öffentliche Set-Inspiration suchen",IsChecked=true};
     private readonly CheckBox _focusGenres=new() {Name="SetFocusGenres",Content="Zuerst passende Genre-Ordner",IsChecked=true};
     private readonly TextBox _journey=new() {PlaceholderText="Genre-Reise optional: Goth > EBM > Techno > Hard Techno",Width=390};
@@ -75,9 +77,10 @@ public sealed partial class SetPlanningView : UserControl, IDisposable
         _audioFactory=audioFactory??(()=>new LibVlcAudioPlayer());
         _directory=Path.Combine(Environment.GetEnvironmentVariable("CRATEBASE_DATA_DIR")??Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"Cratebase"),"planning");
         _ai=new(Path.Combine(Path.GetDirectoryName(_directory)!,"ai"));
-        var layout=new Grid {RowDefinitions=new("Auto,Auto,240,*,Auto"),RowSpacing=10,Margin=new Thickness(10)};
+        var layout=new Grid {RowDefinitions=new("Auto,Auto,1.6*,*,Auto"),RowSpacing=10,Margin=new Thickness(10)};
         var tools=new WrapPanel {Orientation=Orientation.Horizontal};
         foreach(var c in new Control[]{_plans,_name,Work("Neues Set",NewAsync),Work("Speichern",SaveAsync),Work("Auswahl anhängen",AppendSelectionAsync),Work("↑",()=>MoveAsync(-1)),Work("↓",()=>MoveAsync(1)),Work("Entfernen",RemoveAsync),Work("Als Playlist speichern",PublishAsync)}.Where(c=>browserQuery==null||c is not Button {Content:"Auswahl anhängen"}))tools.Children.Add(c);
+        tools.Children.Add(new TextBlock{Text="Energieverlauf",VerticalAlignment=VerticalAlignment.Center});tools.Children.Add(_energyFlow);
         layout.Children.Add(tools);
         tools.Children.Add(Work("Session-Histories …",HistoriesAsync));
         _planCancel.Click+=(_,_)=>_job?.Cancel();tools.Children.Add(_planCancel);
@@ -92,13 +95,13 @@ public sealed partial class SetPlanningView : UserControl, IDisposable
             if(preset.SelectedIndex==3){_brief.Text="Ein zusammenhängendes Club-Set aus House und Techno mit passenden BPM, Tonarten und kurzen Basswechseln.";_journey.Text="House > Techno";_openFormat.IsChecked=true;}
         };generation.Children.Add(preset);
         ToolTip.SetTip(_focusGenres,"Grenzt anhand genannter Genres und gespeicherter Ordnerpfade ein. Keine passenden Treffer: breitere Metadatensuche. Ausschalten für freie Suche über alle Genres.");
-        foreach(var c in new Control[]{new TextBlock {Text="Minuten",VerticalAlignment=VerticalAlignment.Center},_minutes,new TextBlock {Text="Max. Δ BPM",VerticalAlignment=VerticalAlignment.Center},_step,_openFormat,_journey,_brief,_online,_focusGenres,
-            Work("Regelbasiert vorschlagen",()=>GenerateAsync(false)),Work("Lokale KI vorschlagen",()=>GenerateAsync(true))}){c.Margin=new Thickness(3);generation.Children.Add(c);}
+        foreach(var c in new Control[]{new TextBlock {Text="Minuten",VerticalAlignment=VerticalAlignment.Center},_minutes,new TextBlock {Text="Max. Δ BPM",VerticalAlignment=VerticalAlignment.Center},_step,_openFormat,_journey,_brief,_online,_focusGenres,_autoPhrases,
+            Work("Regelbasiert vorschlagen",()=>GenerateAsync(false)),Work("Prompt → Trackliste",()=>GenerateAsync(true))}){c.Margin=new Thickness(3);generation.Children.Add(c);}
         var options=new Button {Content="KI & Referenzen ▾",Margin=new Thickness(3)};var menu=new ContextMenu();
         foreach(var item in new (string Name,Func<Task> Action)[]{("Lokale KI einrichten (2,54 GB)",InstallAiAsync),("Set-Referenzen",ReferencesAsync),("GPU / CPU wechseln",()=>{_ai.Stop();_ai.CpuOnly=!_ai.CpuOnly;_status(_ai.CpuOnly?"Lokale KI: CPU-Modus":"Lokale KI: GPU-Modus (Vulkan)");return Task.CompletedTask;}),("KI stoppen",()=>{_ai.Stop();return Task.CompletedTask;})})
         {var entry=new MenuItem {Header=item.Name};entry.Click+=async(_,_)=>await Run(item.Action);menu.Items.Add(entry);}
         options.ContextMenu=menu;options.Click+=(_,_)=>menu.Open(options);_workButtons.Add(options);generation.Children.Add(options);
-        var generationSection=new Expander {Header="Set-Vorschläge · Regeln, Thema & lokale KI",Content=generation,IsExpanded=false,HorizontalAlignment=HorizontalAlignment.Stretch};
+        var generationSection=new Expander {Header="Tracklist-Generator · Prompt, Referenzsets & Regeln",Content=generation,IsExpanded=false,HorizontalAlignment=HorizontalAlignment.Stretch};
         var generationRow=new Grid {ColumnDefinitions=new("*,Auto")};generationRow.Children.Add(generationSection);
         _candidateListButton.Click+=(_,_)=>ShowCandidateList();Grid.SetColumn(_candidateListButton,1);generationRow.Children.Add(_candidateListButton);
         Grid.SetRow(generationRow,1);layout.Children.Add(generationRow);
@@ -112,8 +115,8 @@ public sealed partial class SetPlanningView : UserControl, IDisposable
         _table.DoubleTapped+=async(_,_)=>await Run(()=>ToggleDeckAsync(_a));
         var bottom=new StackPanel {Spacing=6};var preview= new WrapPanel();
         _details.Bind(ToolTip.TipProperty,new Binding(nameof(TextBlock.Text)){Source=_details});
-        preview.Children.Add(Work("Marker übernehmen",ApplyMarkersAsync));preview.Children.Add(Work("Kurzen Basswechsel vorschlagen",SuggestMarkersAsync));
-        preview.Children.Add(Work("Übergang rendern & vorhören",PreviewAsync));var stop=new Button {Content="Vorschau stoppen"};stop.Click+=(_,_)=>StopPreview();preview.Children.Add(stop);
+        preview.Children.Add(Work("Nächsten Prüfpunkt öffnen",OpenNextReviewAsync));preview.Children.Add(Work("Marker übernehmen",ApplyMarkersAsync));preview.Children.Add(Work("Kurzen Basswechsel vorschlagen",SuggestMarkersAsync));preview.Children.Add(Work("Phrasen analysieren",()=>AnalyzeSetAsync(false)));preview.Children.Add(Work("Set analysieren & ordnen",()=>AnalyzeSetAsync(true)));
+        preview.Children.Add(Work("Set durchgehend vorhören · festes Tempo",PreviewContinuousSetAsync));preview.Children.Add(Work("Übergang rendern & vorhören",PreviewAsync));var stop=new Button {Content="Vorschau stoppen"};stop.Click+=(_,_)=>StopPreview();preview.Children.Add(stop);
         preview.Children.Add(Work("Vorschau Play/Pause",TogglePreviewAsync));
         bottom.Children.Add(preview);bottom.Children.Add(_details);Grid.SetRow(bottom,4);layout.Children.Add(bottom);
         if(browserQuery!=null)
@@ -133,10 +136,10 @@ public sealed partial class SetPlanningView : UserControl, IDisposable
         if(Busy){_status("Bitte den laufenden Planungsauftrag abwarten oder abbrechen.");return;}
         using var job=_job=new();foreach(var button in _workButtons)button.IsEnabled=false;
         _planCancel.IsVisible=true;
-        _plans.IsEnabled=false;_table.IsEnabled=false;_a.View.IsEnabled=false;_b.View.IsEnabled=false;
+        _energyFlow.IsEnabled=false;_plans.IsEnabled=false;_table.IsEnabled=false;_a.View.IsEnabled=false;_b.View.IsEnabled=false;
         if(_browserHost!=null)_browserHost.IsEnabled=false;
         try {await work();}catch(OperationCanceledException){_status("Planungsauftrag abgebrochen.");}catch(Exception ex){_status(ex.Message);_details.Text=ex.Message;}
-        finally {_ai.Stop();_job=null;_planCancel.IsVisible=false;foreach(var button in _workButtons)button.IsEnabled=true;_plans.IsEnabled=true;_table.IsEnabled=true;_a.View.IsEnabled=true;_b.View.IsEnabled=true;if(_browserHost!=null)_browserHost.IsEnabled=true;}
+        finally {_ai.Stop();_job=null;_planCancel.IsVisible=false;foreach(var button in _workButtons)button.IsEnabled=true;_energyFlow.IsEnabled=true;_plans.IsEnabled=true;_table.IsEnabled=true;_a.View.IsEnabled=true;_b.View.IsEnabled=true;if(_browserHost!=null)_browserHost.IsEnabled=true;}
     }
     private CancellationToken Token=>_job?.Token??CancellationToken.None;
     public async Task InitializeAsync()
@@ -147,10 +150,10 @@ public sealed partial class SetPlanningView : UserControl, IDisposable
         if(_saved.Count==0)_plan.References=[new("https://www.youtube.com/watch?v=lqAxGUNf4ZQ",""),new("https://www.youtube.com/watch?v=P6zJFGMcWdY",""),new("https://www.youtube.com/watch?v=3b7hz1howpo","")];
         if(_browserPane!=null){await ReloadPlanningBrowserAsync();await _browserPane.ReloadAsync();}
     }
-    private void RefreshPicker(){_rebuilding=true;_plans.ItemsSource=_saved.ToArray();_plans.SelectedItem=_saved.FirstOrDefault(p=>p.Id==_plan.Id);_name.Text=_plan.Name;_rebuilding=false;}
+    private void RefreshPicker(){_rebuilding=true;_plans.ItemsSource=_saved.ToArray();_plans.SelectedItem=_saved.FirstOrDefault(p=>p.Id==_plan.Id);_name.Text=_plan.Name;_energyFlow.SelectedIndex=(int)_plan.EnergyFlow;_rebuilding=false;}
     private async Task SaveCurrentAsync()
     {
-        if(!_initialized)return;_plan.Name=string.IsNullOrWhiteSpace(_name.Text)?"Neues Set":_name.Text.Trim();
+        if(!_initialized)return;_plan.EnergyFlow=(SetEnergyFlow)Math.Max(0,_energyFlow.SelectedIndex);_plan.Name=string.IsNullOrWhiteSpace(_name.Text)?"Neues Set":_name.Text.Trim();
         if(_plan.Name.Length>160)_plan.Name=_plan.Name[..160];
         if(_libraryLocked())throw new InvalidOperationException("Während des Traktor-Abgleichs kann der Set-Plan nicht gespeichert werden.");
         _saved.RemoveAll(p=>p.Id==_plan.Id);_saved.Add(_plan);await _state.WriteAsync(SetPlan.StateKey,JsonSerializer.Serialize(_saved));
@@ -160,17 +163,18 @@ public sealed partial class SetPlanningView : UserControl, IDisposable
     private async Task LoadRowsAsync()
     {
         StopPreview();var index=Math.Max(0,_table.SelectedIndex);var tracks=(await _tracks.GetByIdsAsync(_plan.Entries.Select(e=>e.TrackId).Distinct().ToArray(),Token)).ToDictionary(t=>t.Id);
+        var audit=SetTransitionAudit.Inspect(_plan.Entries,tracks);
         _rebuilding=true;_rows.Clear();
         for(var i=0;i<_plan.Entries.Count;i++)
         {
             var entry=_plan.Entries[i];tracks.TryGetValue(entry.TrackId,out var track);
             var next=i+1<_plan.Entries.Count?tracks.GetValueOrDefault(_plan.Entries[i+1].TrackId):null;
-            _rows.Add(new(i+1,entry,track,(track!=null&&next!=null?ClubSetPlanner.Assess(track,next,Options()).Explanation:"—")+(entry.Note.Length>0?" · "+entry.Note:"")));
+            _rows.Add(new(i+1,entry,track,(track!=null&&next!=null?ClubSetPlanner.Assess(track,next,Options()).Explanation:"—")+(audit.Transitions.FirstOrDefault(t=>t.Index==i) is {NeedsReview:true} review?" · ⚠ "+string.Join("; ",review.Warnings):"")+(entry.AnalysisNote.Length>0?" · "+entry.AnalysisNote:"")+(entry.Note.Length>0?" · "+entry.Note:"")));
         }
         _table.SelectedIndex=_rows.Count>0?Math.Min(index,_rows.Count-1):-1;_rebuilding=false;await LoadDecksAsync();
-        _details.Text=$"{_rows.Count} Tracks · ungekürzte Laufzeit {TimeSpan.FromMilliseconds(_rows.Sum(r=>(long)(r.Track?.DurationMs??0))).TotalMinutes:0} min. Tracks links auswählen und ins Set ziehen oder doppelklicken. Vorschläge verwenden die Quelle und Suche im Browser links.";
+        _details.Text=$"{_rows.Count} Tracks · geplante Laufzeit ca. {audit.DurationSeconds/60:0} min · {audit.Transitions.Count(t=>t.NeedsReview)} technische Prüfpunkte · ungekürzte Laufzeit {TimeSpan.FromMilliseconds(_rows.Sum(r=>(long)(r.Track?.DurationMs??0))).TotalMinutes:0} min. Tracks links auswählen und ins Set ziehen oder doppelklicken. Vorschläge verwenden die Quelle und Suche im Browser links.";
     }
-    private SetPlanningOptions Options()=>new((int)(_minutes.Value??60),(double)(_step.Value??4),_openFormat.IsChecked==true);
+    private SetPlanningOptions Options()=>new((int)(_minutes.Value??60),(double)(_step.Value??4),_openFormat.IsChecked==true,EnergyFlow:(SetEnergyFlow)Math.Max(0,_energyFlow.SelectedIndex));
     private Task AppendSelectionAsync()=>InsertBrowserTracksAsync(_browserTracks==null?_selection():_browserTracks.SelectedItems.OfType<Track>().ToArray(),_plan.Entries.Count);
     private async Task RemoveAsync(){if(_table.SelectedItem is not PlanRow row)return;_plan.Entries.Remove(row.Entry);await SaveCurrentAsync();await LoadRowsAsync();}
     private async Task MoveAsync(int delta){var i=_table.SelectedIndex;var j=i+delta;if(i<0||j<0||j>=_plan.Entries.Count)return;(_plan.Entries[i],_plan.Entries[j])=(_plan.Entries[j],_plan.Entries[i]);_table.SelectedIndex=j;await SaveCurrentAsync();await LoadRowsAsync();}
@@ -182,17 +186,7 @@ public sealed partial class SetPlanningView : UserControl, IDisposable
         var pool=_browserPane==null?await _candidates(int.MaxValue,Token):await ReadPlanningBrowserCandidatesAsync(int.MaxValue,Token);
         if(pool.Count==0)throw new InvalidOperationException("Die aktive Browser-Quelle enthält keine passenden Tracks.");
         var selectionNote="";
-        if(ai)
-        {
-            var total=pool.Count;var theme=(_brief.Text??"")+" "+_journey.Text;var ct=Token;var focus=_focusGenres.IsChecked==true;
-            var focused=await Task.Run(()=>focus?SetCandidateSelection.FocusGenreFolders(pool,theme,ct):pool,ct);
-            pool=await Task.Run(()=>SetCandidateSelection.ForAi(focused,theme,ct:ct),ct);
-            selectionNote=$"Datenbank: {total:N0} Tracks; {(focus?$"Genre-/Ordner-Auswahl: {focused.Count:N0}; ":"")}{pool.Count:N0} KI-Kandidaten automatisch vorausgewählt. Bei Gleichstand variiert die Auswahl. Keine Audioanalyse. ";
-            _status(selectionNote);
-            if(pool.Count==0)throw new InvalidOperationException("Die Quelle enthält keine erreichbaren Tracks mit bekannter Dauer ohne Trash-Markierung.");
-            ShowCandidates(pool,"Metadaten-Vorauswahl · die KI-Bewertung steht noch aus.");
-        }
-        IReadOnlyList<Track> ordered;string explanation;
+        IReadOnlyList<SetReferenceMatch> referenceMatches=[];
         if(ai)
         {
             if(_online.IsChecked==true)
@@ -208,9 +202,22 @@ public sealed partial class SetPlanningView : UserControl, IDisposable
                 catch(OperationCanceledException){throw;}
                 catch(Exception ex){_status("Online-Inspiration nicht verfügbar: "+ex.Message);_plan.References.Add(new("","Recherche fehlgeschlagen; keine externen Referenzen verwenden."));}
             }
+            var total=pool.Count;var theme=(_brief.Text??"")+" "+_journey.Text;var ct=Token;var focus=_focusGenres.IsChecked==true;
+            var focused=await Task.Run(()=>focus?SetCandidateSelection.FocusGenreFolders(pool,theme,ct):pool,ct);
+            referenceMatches=await Task.Run(()=>SetReferenceMatcher.Match(pool,_plan.References),ct);
+            var referenced=referenceMatches.Select(m=>m.TrackId).ToHashSet();
+            pool=focused.Where(t=>referenced.Contains(t.Id)&&!t.Trash&&t.MissingSinceUtc==null&&t.DurationMs>0).Concat(await Task.Run(()=>SetCandidateSelection.ForAi(focused,theme,ct:ct),ct)).DistinctBy(t=>t.Id).ToArray();
+            selectionNote=$"Datenbank: {total:N0} Tracks; {(focus?$"Genre-/Ordner-Auswahl: {focused.Count:N0}; ":"")}{pool.Count:N0} KI-Kandidaten automatisch vorausgewählt. Bei Gleichstand variiert die Auswahl. Keine Audioanalyse. ";
+            _status(selectionNote);
+            if(pool.Count==0)throw new InvalidOperationException("Die Quelle enthält keine erreichbaren Tracks mit bekannter Dauer ohne Trash-Markierung.");
+            ShowCandidates(pool,"Metadaten-Vorauswahl · die KI-Bewertung steht noch aus.");
+        }
+        IReadOnlyList<Track> ordered;string explanation;
+        if(ai)
+        {
             _status("Lokale KI prüft musikalisches Thema und Reihenfolge …");
             var candidateMap=pool.ToDictionary(t=>t.Id);
-            var suggestion=await _ai.SuggestLargeAsync(pool,(_brief.Text??"")+"; Genre journey: "+_journey.Text+$"; Target full-track duration: {Options().Minutes} minutes; Max BPM step: {Options().MaxBpmStep}; Allow genre changes: {Options().AllowGenreChanges}",_plan.References,new Progress<string>(message=>{_candidateProgress.Text=message;_status(message);}),Token,
+            var suggestion=await _ai.SuggestLargeAsync(pool,(_brief.Text??"")+"; Genre journey: "+_journey.Text+$"; Target full-track duration: {Options().Minutes} minutes; Max BPM step: {Options().MaxBpmStep}; Allow genre changes: {Options().AllowGenreChanges}; Energy curve: {Options().EnergyFlow}",_plan.References,new Progress<string>(message=>{_candidateProgress.Text=message;_status(message);}),Token,
                 ids=>{var chosen=ids.Select(id=>candidateMap[id]).ToArray();if(Dispatcher.UIThread.CheckAccess())ShowCandidates(chosen,"Bisherige KI-Vorauswahl · Reihenfolge noch vorläufig.");else Dispatcher.UIThread.Post(()=>ShowCandidates(chosen,"Bisherige KI-Vorauswahl · Reihenfolge noch vorläufig."));});
             var map=pool.ToDictionary(t=>t.Id);ordered=suggestion.Ids.Select(id=>map[id]).ToArray();explanation=suggestion.Explanation;
             // A language model cannot silently override hard tempo/genre constraints.
@@ -221,8 +228,9 @@ public sealed partial class SetPlanningView : UserControl, IDisposable
         Token.ThrowIfCancellationRequested();
         if(ordered.Count==0){_details.Text=explanation;_status("Keine passenden Tracks für diesen Vorschlag gefunden. Der bestehende Plan bleibt erhalten.");return;}
         // Keep existing work as a separate saved plan; never replace its cue decisions.
-        await SaveCurrentAsync();_plan=new() {Name=string.IsNullOrWhiteSpace(_brief.Text)?"Set-Vorschlag":_brief.Text.Trim(),References=_plan.References.ToList(),Entries=ordered.Select(SetPlanEntry.For).ToList()};
+        await SaveCurrentAsync();_plan=new() {Name=string.IsNullOrWhiteSpace(_brief.Text)?"Set-Vorschlag":_brief.Text.Trim(),References=_plan.References.ToList(),Entries=ordered.Select(t=>{var e=SetPlanEntry.For(t);e.Note=ai?SetReferenceMatcher.Evidence(t.Id,referenceMatches):"";return e;}).ToList()};
         RefreshPicker();await SaveCurrentAsync();RefreshPicker();await LoadRowsAsync();_details.Text=selectionNote+explanation+" · "+_details.Text;_status("Set-Vorschlag erstellt; bitte Übergänge vorhören.");
+        if(_autoPhrases.IsChecked==true)await AnalyzeSetAsync(false);
     }
     private async Task InstallAiAsync(){_status("Lokale KI wird heruntergeladen …");await _ai.InstallAsync(new Progress<string>(_status),Token);_status("Lokale KI bereit. Sie startet erst bei einem KI-Vorschlag.");}
     private Task LoadDecksAsync()
@@ -239,11 +247,13 @@ public sealed partial class SetPlanningView : UserControl, IDisposable
         try
         {
             var cues=_cues==null?[]:await _cues.GetForTrackAsync(track.Id,ct);ct.ThrowIfCancellationRequested();
-            deck.Cues.Text="Traktor-Cues (unverändert): "+string.Join(" · ",cues.Where(c=>c.Source.StartsWith("imported:traktor")).Select(c=>$"{c.Label??c.Type} {c.PositionMs/1000.0:0.0}s"));
-            deck.ImportedMarkers=cues.Where(c=>c.Source.StartsWith("imported:traktor")).Select(c=>new WaveformMarker(c.PositionMs/(double)Math.Max(1,track.DurationMs),"",0xFF8899AA)).ToArray();deck.UpdateMarkers();
-            var wave=await _stripes.TryLoadAsync(track,ct)??await _cache.TryLoadAsync(track,ct);
+            deck.GridOffsetMs=deck.Row?.Entry.BeatGridOverrideMs??cues.FirstOrDefault(c=>c.Type=="grid_marker")?.PositionMs??deck.Row?.Entry.PhraseGridMs??0;
+            deck.Cues.Text="Importierte Cues (unverändert): "+string.Join(" · ",cues.Where(c=>(c.Source.StartsWith("imported:traktor")||c.Source.StartsWith("imported:virtualdj"))).Select(c=>$"{c.Label??c.Type} {c.PositionMs/1000.0:0.0}s"));
+            deck.ImportedMarkers=(_structures.TryGetValue(track.Id,out var structure)?structure.Phrases.Select(p=>new WaveformMarker(p.PositionMs/(double)track.DurationMs,p.Break?"Break":"Phrase",0xFF526A88)):(deck.Row?.Entry.PhrasePositionsMs??[]).Select(p=>new WaveformMarker(p/(double)track.DurationMs,"Phrase",0xFF526A88))).Concat(cues.Where(c=>(c.Source.StartsWith("imported:traktor")||c.Source.StartsWith("imported:virtualdj"))).Select(c=>new WaveformMarker(c.PositionMs/(double)Math.Max(1,track.DurationMs),"",0xFF8899AA))).ToArray();deck.UpdateMarkers();
+            var overview=await _stripes.TryLoadAsync(track,ct);
+            var wave=await _cache.TryLoadAsync(track,ct)??overview;
             if(wave==null){wave=await _generator.GenerateAsync(await ResolveAsync(track,ct),ct);if(wave!=null)await _cache.SaveAsync(track,wave,ct);}
-            ct.ThrowIfCancellationRequested();deck.Wave.Waveform=wave;
+            ct.ThrowIfCancellationRequested();deck.Wave.Waveform=wave;deck.Overview.Waveform=overview??wave;
         }
         catch(OperationCanceledException){throw;}catch(Exception ex){if(!ct.IsCancellationRequested)deck.Cues.Text=ex.Message;}
         finally {if(!ct.IsCancellationRequested)deck.Wave.IsLoading=false;}
@@ -256,7 +266,7 @@ public sealed partial class SetPlanningView : UserControl, IDisposable
         if(_a.Row?.Track is not {} track||_b.Row?.Track is not {} next)return;
         var beat=60000/(track.Bpm is >0?track.Bpm.Value:128);var end=Math.Min(track.DurationMs,Math.Max(1000,_a.Row.Entry.FadeOutMs));var duration=Math.Min(16*beat,Math.Min(120000,end));
         _a.Row.Entry.PlayMs=(long)Math.Max(0,end-duration);_a.Row.Entry.BassTradeMs=(long)Math.Max(_a.Row.Entry.PlayMs,end-4*beat);_a.Row.Entry.FadeOutMs=end;
-        _b.Row.Entry.PlayMs=0;_b.Row.Entry.BassTradeMs=(long)Math.Min(next.DurationMs-1,12*60000/(next.Bpm is >0?next.Bpm.Value:128));
+        _b.Row.Entry.MixInMs=0;_b.Row.Entry.BassTradeMs=(long)Math.Min(next.DurationMs-1,12*60000/(next.Bpm is >0?next.Bpm.Value:128));
         await SaveCurrentAsync();await LoadDecksAsync();_status("16-Beat-Vorschlag: Basswechsel vier Beats vor Ende. Kein erkannter Beatgrid; bei Bedarf manuell korrigieren.");
     }
     private async Task PreviewAsync()
@@ -265,7 +275,16 @@ public sealed partial class SetPlanningView : UserControl, IDisposable
         await ApplyMarkersAsync();StopPreview();Directory.CreateDirectory(_directory);var path=Path.Combine(_directory,"transition-preview.wav");
         _status("Übergang wird mit Tempoanpassung und kurzem Basswechsel gerendert …");
         await new TransitionRenderer(_ffmpeg()).RenderAsync(await ResolveAsync(a,Token),await ResolveAsync(b,Token),a,b,_a.Row.Entry,_b.Row.Entry,path,Token);
-        Token.ThrowIfCancellationRequested();_pauseLibrary();_preview=_audioFactory();_preview.Volume=.8f;_preview.Load(path);_preview.Play();
+        Token.ThrowIfCancellationRequested();_pauseLibrary();_preview=_audioFactory();_preview.Volume=.8f;_preview.Load(path);
+        var preview=_preview;var entryA=_a.Row.Entry;var entryB=_b.Row.Entry;
+        preview.PositionChanged+=(_,_)=>Dispatcher.UIThread.Post(()=>
+        {
+            if(!ReferenceEquals(_preview,preview))return;
+            var elapsed=preview.Position.TotalMilliseconds;var tempo=a.Bpm is >0&&b.Bpm is >0?a.Bpm.Value/b.Bpm.Value:1;
+            _a.Wave.Progress=(entryA.PlayMs+elapsed)/a.DurationMs;_b.Wave.Progress=((entryB.MixInMs??entryB.PlayMs)+elapsed*tempo)/b.DurationMs;
+            _a.Overview.Progress=_a.Wave.Progress;_b.Overview.Progress=_b.Wave.Progress;
+        });
+        preview.PlaybackEnded+=(_,_)=>Dispatcher.UIThread.Post(()=>{if(ReferenceEquals(_preview,preview))StopPreview();});preview.Play();
         _status("Übergangsvorschau · Basswechsel bei 180 Hz; Tempo B an A angepasst. Kein samplegenauer Live-DJ-Mixer.");
     }
     public void StopPreview(){StopCandidateAudio();var audio=_preview;_preview=null;_auditionDeck=null;_auditionSeek=null;_auditionPaused=false;audio?.Stop();audio?.Dispose();_a?.Transport(false,false,0);_b?.Transport(false,false,0);}
@@ -306,44 +325,57 @@ public sealed partial class SetPlanningView : UserControl, IDisposable
     private sealed class Deck
     {
         public Border View {get;}
-        public WaveformView Wave {get;}=new() {Height=55};
+        public WaveformView Wave {get;}=new() {Height=70,EnableZoom=true};
+        public WaveformView Overview {get;}=new() {Height=24};
         public TextBlock Cues {get;}=new() {TextWrapping=TextWrapping.Wrap,FontSize=10,MaxHeight=28};
         private readonly TextBlock _title=new() {FontSize=14,TextTrimming=TextTrimming.CharacterEllipsis};
         private readonly Button _play;
         private readonly TextBlock _time=new() {FontSize=11,VerticalAlignment=VerticalAlignment.Center};
-        private readonly NumericUpDown[] _markers=Enumerable.Range(0,3).Select(_=>new NumericUpDown {Minimum=0,Maximum=86400,Increment=.1m,FormatString="0.000",Width=110,ShowButtonSpinner=false}).ToArray();
+        private readonly NumericUpDown[] _markers=Enumerable.Range(0,4).Select(_=>new NumericUpDown {Minimum=0,Maximum=86400,Increment=.1m,FormatString="0.000",Width=110,ShowButtonSpinner=false}).ToArray();
         public PlanRow? Row {get;private set;}
+        public long GridOffsetMs {get;set;}
         public IReadOnlyList<WaveformMarker> ImportedMarkers {get;set;}=[];
         public void UpdateMarkers()
         {
-            var duration=(Row?.Track?.DurationMs??0)/1000.0;if(duration<=0){Wave.Markers=[];return;}
-            var labels=new[]{"Start","Bass","Out"};var ids=new[]{"play","bass","out"};var colors=new uint[]{0xFF33E78C,0xFFFFB84D,0xFFFF657A};
-            Wave.Markers=ImportedMarkers.Concat(_markers.Select((m,i)=>new WaveformMarker((double)(m.Value??0)/duration,labels[i],colors[i],true,ids[i]))).ToArray();
+            var duration=(Row?.Track?.DurationMs??0)/1000.0;
+            Wave.BarStep=Row?.Track?.Bpm is >0?240/(Row.Track.Bpm.Value*Math.Max(.001,duration)):0;Wave.GridOrigin=GridOffsetMs/(1000*Math.Max(.001,duration));if(duration<=0){Wave.Markers=[];return;}
+            var labels=new[]{"Start","Bass","Out","In"};var ids=new[]{"play","bass","out","in"};var colors=new uint[]{0xFF33E78C,0xFFFFB84D,0xFFFF657A,0xFF4CC3FF};
+            Wave.Markers=ImportedMarkers.Concat(_markers.Select((m,i)=>new WaveformMarker((double)(m.Value??0)/duration,labels[i],colors[i],true,ids[i]))).ToArray();Overview.Markers=Wave.Markers;
         }
         public Deck(string label,Action changed,Func<Deck,Task> play,Func<Deck,Task> restart,Action<Deck> stop,Action<Deck,double> seek,Func<Deck,Task> saveMarkers)
         {
-            var panel=new StackPanel {Spacing=4};panel.Children.Add(new TextBlock {Text=label,Foreground=Brushes.LightGreen,FontSize=11});panel.Children.Add(_title);panel.Children.Add(Wave);
+            var panel=new StackPanel {Spacing=4};panel.Children.Add(new TextBlock {Text=label,Foreground=Brushes.LightGreen,FontSize=11});panel.Children.Add(_title);panel.Children.Add(Wave);panel.Children.Add(Overview);
+            Wave.ViewChanged+=()=>{Overview.Highlight(Wave.ViewStart,Wave.ViewLength);ToolTip.SetTip(Overview,$"Detail: {Wave.ViewStart*100:0}% – {(Wave.ViewStart+Wave.ViewLength)*100:0}%");};
+            var zoom=new StackPanel {Orientation=Orientation.Horizontal,Spacing=4};
+            foreach(var spec in new[]{("−",1.5),("+",.666666),("Gesamt",128.0)}){var button=new Button {Content=spec.Item1,Padding=new Thickness(8,1)};button.Click+=(_,_)=>Wave.Zoom(spec.Item2,Wave.Progress);zoom.Children.Add(button);}
+            var snap=new CheckBox {Content="Beat-Raster",IsChecked=true};
+            var gridTools=new WrapPanel{Orientation=Orientation.Horizontal};gridTools.Children.Add(snap);
+            var gridHere=new Button{Content="Beat 1 hier",Padding=new Thickness(6,2)};gridHere.Click+=async(_,_)=>{if(Row?.Track is not {} track)return;GridOffsetMs=(long)(Wave.Progress*track.DurationMs);Row.Entry.BeatGridOverrideMs=GridOffsetMs;UpdateMarkers();await saveMarkers(this);};gridTools.Children.Add(gridHere);
+            foreach(var delta in new[]{-10L,10L}){var nudge=new Button{Content=delta<0?"Raster −10 ms":"Raster +10 ms",Padding=new Thickness(6,2)};nudge.Click+=async(_,_)=>{if(Row?.Track is not {} track)return;GridOffsetMs=Math.Clamp(GridOffsetMs+delta,0,track.DurationMs);Row.Entry.BeatGridOverrideMs=GridOffsetMs;UpdateMarkers();await saveMarkers(this);};gridTools.Children.Add(nudge);}panel.Children.Add(gridTools);
+
+            Overview.SeekCommand=new RelayCommand<double>(progress=>{Wave.SetViewport(progress-Wave.ViewLength/2,Wave.ViewLength);seek(this,progress);});
             var controls=new StackPanel {Orientation=Orientation.Horizontal,Spacing=5};
             _play=new Button {Name=label.StartsWith("A")?"SetDeckAPlay":"SetDeckBPlay",Content="▶ Vorhören",Padding=new Thickness(6,3)};_play.Click+=async(_,_)=>await play(this);controls.Children.Add(_play);
             var beginning=new Button {Content="↶ Start",Padding=new Thickness(6,3)};beginning.Click+=async(_,_)=>await restart(this);controls.Children.Add(beginning);
-            var halt=new Button {Content="■",Padding=new Thickness(6,3)};halt.Click+=(_,_)=>stop(this);controls.Children.Add(halt);controls.Children.Add(_time);panel.Children.Add(controls);
-            var markers=new WrapPanel();var names=new[]{"Transition-Start (s)","Basswechsel (s)","Fade-out (s)"};
-            for(var i=0;i<3;i++){var col=new StackPanel {Margin=new Thickness(0,0,8,0)};col.Children.Add(new TextBlock {Text=names[i],FontSize=10});col.Children.Add(_markers[i]);markers.Children.Add(col);_markers[i].ValueChanged+=(_,_)=>{UpdateMarkers();changed();};}
+            var halt=new Button {Content="■",Padding=new Thickness(6,3)};halt.Click+=(_,_)=>stop(this);controls.Children.Add(halt);controls.Children.Add(_time);foreach(var child in zoom.Children.ToArray()){zoom.Children.Remove(child);controls.Children.Add(child);}panel.Children.Insert(2,controls);
+            var markers=new WrapPanel();var names=new[]{"Transition-Start (s)","Basswechsel (s)","Fade-out (s)","Einstieg (s)"};
+            for(var i=0;i<4;i++){var col=new StackPanel {Margin=new Thickness(0,0,8,0)};col.Children.Add(new TextBlock {Text=names[i],FontSize=10});col.Children.Add(_markers[i]);markers.Children.Add(col);_markers[i].ValueChanged+=(_,_)=>{UpdateMarkers();changed();};}
             panel.Children.Add(markers);panel.Children.Add(Cues);Wave.SeekCommand=new RelayCommand<double>(progress=>seek(this,progress));
             Cues.Bind(ToolTip.TipProperty,new Binding(nameof(TextBlock.Text)){Source=Cues});
             Wave.MarkerDragged+=(id,progress)=>
             {
                 if(Row?.Track is not {DurationMs:>0} track)return;
-                var index=id switch {"play"=>0,"bass"=>1,_=>2};var seconds=(decimal)(progress*track.DurationMs/1000);
-                var low=index==0?0:(_markers[index-1].Value??0)+(index==2?.001m:0);
-                var high=index==2?track.DurationMs/1000m:(_markers[index+1].Value??0)-(index==1?.001m:0);
+                var index=id switch {"play"=>0,"bass"=>1,"out"=>2,_=>3};var seconds=(decimal)(progress*track.DurationMs/1000);
+                if(snap.IsChecked==true&&track.Bpm is >0){var beat=60000/track.Bpm.Value;seconds=(decimal)((Math.Round(((double)seconds*1000-GridOffsetMs)/beat)*beat+GridOffsetMs)/1000);}
+                var low=index==3?0:index==0?0:(_markers[index-1].Value??0)+(index==2?.001m:0);
+                var high=index==3?track.DurationMs/1000m:index==2?track.DurationMs/1000m:(_markers[index+1].Value??0)-(index==1?.001m:0);
                 _markers[index].Value=Math.Clamp(seconds,low,Math.Max(low,high));
             };
             Wave.MarkerDragCompleted+=async(_,_)=>await saveMarkers(this);
-            View=new Border {Child=panel,Padding=new Thickness(12),Background=Brush.Parse("#11151B")};
+            View=new Border {Child=new ScrollViewer {Content=panel,VerticalScrollBarVisibility=Avalonia.Controls.Primitives.ScrollBarVisibility.Hidden,HorizontalScrollBarVisibility=Avalonia.Controls.Primitives.ScrollBarVisibility.Disabled},Padding=new Thickness(12),Background=Brush.Parse("#11151B")};
         }
-        public void Set(PlanRow? row){Row=row;_title.Text=row==null?"Kein Track":row.Artist+" · "+row.Title;Wave.Waveform=null;Wave.IsLoading=false;Cues.Text="";ImportedMarkers=[];_markers[0].Value=(row?.Entry.PlayMs??0)/1000m;_markers[1].Value=(row?.Entry.BassTradeMs??0)/1000m;_markers[2].Value=(row?.Entry.FadeOutMs??0)/1000m;UpdateMarkers();Transport(false,false,0);}
-        public void Transport(bool active,bool paused,double seconds){if(!active)Wave.Progress=0;_play.IsEnabled=Row?.Track!=null;_play.Content=active?(paused?"▶ Fortsetzen":"⏸ Pause"):"▶ Vorhören";_time.Text=$"{TimeSpan.FromSeconds(Math.Max(0,seconds)):mm\\:ss} / {TimeSpan.FromMilliseconds(Row?.Track?.DurationMs??0):mm\\:ss}";}
-        public void Apply(){if(Row?.Track is not {} track)return;var entry=new SetPlanEntry {TrackId=track.Id,PlayMs=(long)((_markers[0].Value??0)*1000),BassTradeMs=(long)((_markers[1].Value??0)*1000),FadeOutMs=(long)((_markers[2].Value??0)*1000)};entry.Validate(track);Row.Entry.PlayMs=entry.PlayMs;Row.Entry.BassTradeMs=entry.BassTradeMs;Row.Entry.FadeOutMs=entry.FadeOutMs;}
+        public void Set(PlanRow? row){Row=row;_title.Text=row==null?"Kein Track":row.Artist+" · "+row.Title;Wave.Waveform=null;Overview.Waveform=null;Wave.SetViewport(0,1);Wave.IsLoading=false;Cues.Text="";ImportedMarkers=[];_markers[0].Value=(row?.Entry.PlayMs??0)/1000m;_markers[1].Value=(row?.Entry.BassTradeMs??0)/1000m;_markers[2].Value=(row?.Entry.FadeOutMs??0)/1000m;_markers[3].Value=(row?.Entry.MixInMs??row?.Entry.PlayMs??0)/1000m;UpdateMarkers();Transport(false,false,0);}
+        public void Transport(bool active,bool paused,double seconds){if(!active)Wave.Progress=0;Overview.Progress=Wave.Progress;_play.IsEnabled=Row?.Track!=null;_play.Content=active?(paused?"▶ Fortsetzen":"⏸ Pause"):"▶ Vorhören";_time.Text=$"{TimeSpan.FromSeconds(Math.Max(0,seconds)):mm\\:ss} / {TimeSpan.FromMilliseconds(Row?.Track?.DurationMs??0):mm\\:ss}";}
+        public void Apply(){if(Row?.Track is not {} track)return;var entry=new SetPlanEntry {TrackId=track.Id,PlayMs=(long)((_markers[0].Value??0)*1000),BassTradeMs=(long)((_markers[1].Value??0)*1000),FadeOutMs=(long)((_markers[2].Value??0)*1000)};entry.Validate(track);if((_markers[3].Value??0)*1000>track.DurationMs)throw new ArgumentException("Einstieg liegt außerhalb des Tracks.");Row.Entry.PlayMs=entry.PlayMs;Row.Entry.BassTradeMs=entry.BassTradeMs;Row.Entry.FadeOutMs=entry.FadeOutMs;Row.Entry.MixInMs=(long)((_markers[3].Value??0)*1000);}
     }
 }

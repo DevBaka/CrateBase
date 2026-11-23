@@ -1,0 +1,67 @@
+namespace Cratebase.Server;
+public sealed partial class CollaborationClient
+{
+    public async Task RefreshSharedReviewsAsync(CollabConnection peer,CancellationToken ct=default)
+    {
+        var catalog=CachedCatalog(peer)??peer.Cached;if(catalog==null)return;
+        var gathered=new List<CollabReview>();
+        for(var offset=0;;offset+=200)
+        {
+            using var response=await Send(peer,"review-snapshot?offset="+offset,ct);var page=await Metadata<CollabReviewPage>(response,ct);
+            if(page.Reviews.Length>200||page.Total>100_000)throw new IOException("Review-Katalog zu groß.");
+            gathered.AddRange(page.Reviews);
+            if(offset+200>=page.Total)break;
+        }
+        await store.ChangeAsync(s=>{foreach(var group in gathered.GroupBy(r=>r.TrackId))s.CachedReviews[Collaboration.TrackIdentity(catalog.HostId,group.Key)]=group.DistinctBy(r=>r.AuthorId).ToArray();},ct);
+    }
+    public async Task RefreshLocalTagsAsync(CollabState state,Guid host,IReadOnlyCollection<long> remoteIds,CancellationToken ct=default)
+    {
+        var mapping=remoteIds.Select(id=>(Remote:id,Local:state.ImportedTracks.GetValueOrDefault(host+":"+id))).Where(p=>p.Local>0).ToArray();
+        if(mapping.Length==0)return;var local=(await tracks.GetByIdsAsync(mapping.Select(p=>p.Local).Distinct().ToArray(),ct)).ToDictionary(t=>t.Id);
+        foreach(var pair in mapping)if(local.TryGetValue(pair.Local,out var t))
+        {
+            var identity=Collaboration.TrackIdentity(host,pair.Remote);var previous=state.PersonalTags.GetValueOrDefault(identity);
+            state.PersonalTags[identity]=new(t.ClubReady,t.Extended,t.Intro,t.Trash,t.GenreRaw,t.SubGenre,t.Comment,t.Rating,previous?.Lists,previous?.Review,t.Banger,Chill:t.Chill,Ok:t.Ok,Melodic:t.Melodic,Abriss:t.Abriss,Kinky:t.Kinky,GoodVibes:t.GoodVibes,Depressed:t.Depressed,RemixBootleg:t.RemixBootleg,Party:t.Party,Classic:t.Classic,Dark:t.Dark,Uplifting:t.Uplifting,Oldschool:t.Oldschool);
+        }
+    }
+    public async Task SavePersonalAsync(Guid host,CollabTrack source,CollabPersonalTags tags,CancellationToken ct=default)
+    {
+        await store.SavePersonalAsync(host,source.Id,tags,ct);var state=await store.ReadAsync(ct);
+        // ImportedTracks predates the N-format keys used for reviews.
+        var localId=state.ImportedTracks.GetValueOrDefault(host+":"+source.Id);var local=localId>0?await tracks.GetByIdAsync(localId,ct):null;
+        var marked=typeof(CollabPersonalTags).GetProperties().Any(p=>p.PropertyType==typeof(bool?)&&p.GetValue(tags) is true);
+        if(local==null&&marked)
+        {
+            var peer=store.AvailableSessionPeers.Concat(state.Connections).FirstOrDefault(p=>p.Cached?.HostId==host&&p.Cached.Rights.Download);
+            if(peer!=null)
+            {
+                var target=await store.EnsureTaggedCollectionAsync(create:true,ct:ct)??throw new IOException("Shared Collection fehlt.");
+                var directory=target.Directory??Collaboration.DefaultCollectionDirectory(target.Name);Directory.CreateDirectory(directory);
+                var selected=Collaboration.ApplyTags(source,tags,false) with{Genre=tags.Genre??source.Genre,SubGenre=tags.SubGenre??source.SubGenre};
+                local=await ImportTrackAsync(peer,await CatalogAsync(peer,ct),selected,directory,ct,applySelectedTags:true,sharedCollection:target);localId=local.Id;
+                await playlists.AddTracksAsync(await store.SharedInboxAsync(target.RootId,ct),[local.Id],ct);
+            }
+        }
+        if(local==null)return;
+        await store.RecordPersonalSelectionAsync(localId,tags,ct);
+        var fields=new List<string>();
+        if(tags.Genre!=null){local.GenreRaw=tags.Genre;fields.Add("genre");}if(tags.SubGenre!=null){local.SubGenre=tags.SubGenre;fields.Add("subgenre");}
+        if(tags.Comment!=null){local.Comment=tags.Comment;fields.Add("comment");}if(tags.Rating is {} rating){local.Rating=rating;fields.Add("rating");}
+        await tracks.UpdateMetadataAsync(local,fields,ct);
+        foreach(var (field,value) in new[]{("club",tags.Club),("extended",tags.Extended),("intro",tags.Intro),("trash",tags.Trash),("banger",tags.Banger),("chill",tags.Chill),("ok",tags.Ok),("melodic",tags.Melodic),("abriss",tags.Abriss),("kinky",tags.Kinky),("goodvibes",tags.GoodVibes),("depressed",tags.Depressed),("remixbootleg",tags.RemixBootleg),("party",tags.Party),("classic",tags.Classic),("dark",tags.Dark),("uplifting",tags.Uplifting),("oldschool",tags.Oldschool)})if(value is {} set)await store.QueryFlagAsync(localId,field,set,ct);
+    }
+    public async Task<CollabTrack> TrackAsync(CollabConnection peer,long track,CancellationToken ct=default)
+    {using var response=await Send(peer,$"track/{track}",ct);return await Metadata<CollabTrack>(response,ct);}
+    public async Task<CollabReview[]> ReviewsAsync(CollabConnection peer,Guid host,long track,CancellationToken ct=default)
+    {
+        using var response=await Send(peer,$"reviews?track={track}",ct);var reviews=await Metadata<CollabReview[]>(response,ct);
+        if(reviews.Length>1000)throw new IOException("Zu viele Reviews.");
+        await store.ChangeAsync(s=>s.CachedReviews[Collaboration.TrackIdentity(host,track)]=reviews,ct);return reviews;
+    }
+    public async Task PublishReviewAsync(CollabConnection peer,long track,CollabPersonalTags tags,CancellationToken ct=default)
+    {using var response=await Send(peer,$"reviews?track={track}",ct,HttpMethod.Post,tags);}
+    public async Task<CollabActivity[]> FeedAsync(CollabConnection peer,CancellationToken ct=default)
+    {using var response=await Send(peer,"feed",ct);return await Metadata<CollabActivity[]>(response,ct);}
+    public async Task PublishCollectionActivityAsync(CollabConnection peer,long track,string collection,CancellationToken ct=default)
+    {using var response=await Send(peer,"feed",ct,HttpMethod.Post,new CollabActivityPost(track,"collection",collection));}
+}

@@ -24,6 +24,7 @@ public enum TrackTextField
 /// </summary>
 public interface ITrackRepository
 {
+    Task SetContentHashAsync(IReadOnlyCollection<long> ids,string hash,CancellationToken ct=default)=>Task.CompletedTask;
     Task<Track?> GetByIdAsync(long id, CancellationToken ct = default);
 
     /// <summary>Bulk-Variante für den Datei-Browser: viele Tracks auf einmal statt N Einzelabfragen.</summary>

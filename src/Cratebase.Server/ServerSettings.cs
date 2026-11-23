@@ -4,7 +4,14 @@ namespace Cratebase.Server;
 
 public sealed class ServerSettings
 {
+    public bool AllowListeningDownloads {get;set;}=true;
+    public string ListeningDownloadFolder {get;set;}=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyMusic),"Cratebase Downloads");
     public bool Enabled { get; set; }
+    public bool AllowHostRoomPlayback {get;set;}
+    public bool WebEnabled {get;set;}
+    public bool WebAllowHttp {get;set;}
+    public string WebPublicAddress {get;set;}="";
+    public bool WebBehindLocalHttpsProxy {get;set;}
     public int Port { get; set; } = 5874;
     public bool AllowLan { get; set; }
     public string AccessKey { get; set; } = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));

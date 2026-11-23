@@ -23,6 +23,7 @@ public final class PlaybackService extends MediaSessionService {
     private MediaSession session;
     public ExoPlayer player;
     private Api api;
+    public SharedListening shared;public boolean publicSession;private long lastPresence;private final String presenceClient=UUID.randomUUID().toString();
     public boolean remoteMode;
     public boolean switchingDevice;
     private JSONObject remoteState=new JSONObject();
@@ -44,7 +45,7 @@ public final class PlaybackService extends MediaSessionService {
         return PendingIntent.getService(context,name.hashCode(),intent,PendingIntent.FLAG_UPDATE_CURRENT|PendingIntent.FLAG_IMMUTABLE);
     }
     @Override public void onCreate() {
-        super.onCreate();live=this;api=new Api(this);
+        super.onCreate();live=this;api=new Api(this);shared=new SharedListening(this,api,main);outputDevices=new OutputDevices(this,api,main);publicSession=api.settings.getBoolean("publicSession",false);
         OkHttpDataSource.Factory data=new OkHttpDataSource.Factory(api.http).setDefaultRequestProperties(Collections.emptyMap());
         // Resolve a fresh key for each network request, including requests after a key rotation.
         androidx.media3.datasource.DataSource.Factory authorized=()->new androidx.media3.datasource.DefaultDataSource.Factory(this,()-> {
@@ -62,14 +63,17 @@ public final class PlaybackService extends MediaSessionService {
         tags.setLockscreenVisibility(Notification.VISIBILITY_PUBLIC);nm.createNotificationChannel(tags);
         player.addListener(new Player.Listener(){
             @Override public void onMediaItemTransition(@Nullable MediaItem item,int reason){
-                if(remoteMode)return;
-                current=null;for(JSONObject t:queue)if(item!=null&&item.mediaId.equals(t.optString("id"))){current=t;break;}
+                if(remoteMode||sharedMode())return;
+                JSONObject previous=current;current=null;for(JSONObject t:queue)if(item!=null&&item.mediaId.equals(t.optString("id"))){current=t;break;}
+                if((reason==Player.MEDIA_ITEM_TRANSITION_REASON_AUTO||reason==Player.MEDIA_ITEM_TRANSITION_REASON_SEEK)&&PlaybackIdentity.same(previous,current)){
+                    current=previous;if(player.hasNextMediaItem()){player.seekToNextMediaItem();return;}player.stop();status="Keine weiteren unterschiedlichen Tracks.";publish();return;
+                }
                 publish();refreshCurrent();fetchMore();saveResume();
             }
-            @Override public void onIsPlayingChanged(boolean playing){if(remoteMode)return;if(playing){errors=0;status="";}publish();}
-            @Override public void onPlaybackStateChanged(int state){if(!remoteMode&&state==Player.STATE_READY&&pauseDesktopWhenReady!=null){long id=pauseDesktopWhenReady;pauseDesktopWhenReady=null;IO.execute(()->{try{api.call("POST","/api/player/command",Api.json("action","pause","expectedTrackId",id));}catch(Exception e){main.post(()->{status="Handy bereit; Desktop konnte nicht pausiert werden: "+e.getMessage();publish();});}});}}
+            @Override public void onIsPlayingChanged(boolean playing){if(remoteMode||sharedMode())return;if(playing){errors=0;status="";}publish();}
+            @Override public void onPlaybackStateChanged(int state){if(sharedMode()&&state==Player.STATE_READY)shared.ready();if(!remoteMode&&!sharedMode()&&state==Player.STATE_READY&&pauseDesktopWhenReady!=null){long id=pauseDesktopWhenReady;pauseDesktopWhenReady=null;IO.execute(()->{try{api.call("POST","/api/player/command",Api.json("action","pause","expectedTrackId",id));}catch(Exception e){main.post(()->{status="Handy bereit; Desktop konnte nicht pausiert werden: "+e.getMessage();publish();});}});}}
             @Override public void onPlayerError(PlaybackException error){
-                if(remoteMode)return;
+                if(remoteMode)return;if(sharedMode()){shared.playbackError(error);return;}
                 pauseDesktopWhenReady=null;
                 if(!PlaybackErrors.isMissingSource(error)){
                     player.pause();status=PlaybackErrors.message(error);publish();return;
@@ -83,9 +87,10 @@ public final class PlaybackService extends MediaSessionService {
         main.post(poll);
     }
     private boolean refreshing;
-    private final Runnable poll=new Runnable(){public void run(){if(remoteMode)refreshRemote();else if(current!=null){refreshCurrent();saveResume();}main.postDelayed(this,remoteMode?1500:5000);}};
+    public OutputDevices outputDevices;
+    private final Runnable poll=new Runnable(){public void run(){if(outputDevices!=null)outputDevices.poll();if(sharedMode())shared.refresh();else if(remoteMode)refreshRemote();else if(current!=null){refreshCurrent();saveResume();}publishPresence();main.postDelayed(this,sharedMode()?1000:remoteMode?1500:5000);}};
     private void saveResume(){
-        if(restoring||current==null||remoteMode)return;
+        if(restoring||current==null||remoteMode||sharedMode())return;
         // Retain a bounded playback window rather than persisting the whole TB-sized collection.
         int selected=player.getCurrentMediaItemIndex();int start=Math.max(0,selected-20);int end=Math.min(queue.size(),selected+100);
         JSONArray rows=new JSONArray();for(int i=start;i<end;i++)rows.put(queue.get(i));
@@ -108,6 +113,7 @@ public final class PlaybackService extends MediaSessionService {
     }
     public void load(List<JSONObject> tracks,int selected,JSONObject sourceQuery){
         if(tracks.isEmpty())return;
+        if(sharedMode())shared.leave(false);
         if(remoteMode){JSONObject request=DesktopControl.loadRequest(tracks,selected,0,true);remoteWork(()->{api.call("POST","/api/player/load",request);return api.get("/api/player");});return;}
         try{
             queueGeneration++;fetching=false;continuation=sourceQuery;
@@ -135,22 +141,32 @@ public final class PlaybackService extends MediaSessionService {
     public void toggleFlag(String field){
         if(current==null)return;long id=current.optLong("id");status="Markierung wird gespeichert …";publish();
         IO.execute(()->{try{
-            JSONObject latest=api.get("/api/tracks/"+id);String key=field.equals("club")?"clubReady":field;
+            JSONObject latest=api.get("/api/tracks/"+id);String key=TrackFlags.property(field);
             api.call("PUT","/api/flags",Api.json("ids",new JSONArray().put(id),"field",field,"value",!latest.optBoolean(key)));
             JSONObject saved=api.get("/api/tracks/"+id);
             main.post(()->{if(current!=null&&current.optLong("id")==id)current=saved;status="Gespeichert";publish();});
         }catch(Exception e){main.post(()->{status="Nicht gespeichert: "+e.getMessage();publish();});}});
     }
-    public void disconnect(){remoteMode=false;api.settings.edit().putBoolean("desktopPlayback",false).apply();pauseDesktopWhenReady=null;queueGeneration++;continuation=null;queue.clear();player.stop();player.clearMediaItems();current=null;status="Verbindung geändert";getSharedPreferences("resume",MODE_PRIVATE).edit().clear().apply();publish();}
+    public void disconnect(){if(sharedMode())shared.leave(false);remoteMode=false;api.settings.edit().putBoolean("desktopPlayback",false).apply();pauseDesktopWhenReady=null;queueGeneration++;continuation=null;queue.clear();player.stop();player.clearMediaItems();current=null;status="Verbindung geändert";getSharedPreferences("resume",MODE_PRIVATE).edit().clear().apply();publish();}
     @Override public int onStartCommand(@Nullable Intent intent,int flags,int startId){
         int result=super.onStartCommand(intent,flags,startId);String action=intent==null?null:intent.getAction();
+        if(sharedMode()&&action!=null&&(action.equals("play")||action.equals("next")||action.equals("previous"))){shared.command(action.equals("play")?"toggle":action,null);return result;}
         if(remoteMode&&action!=null&&(action.equals("play")||action.equals("next")||action.equals("previous"))){remoteCommand(action.equals("play")?"toggle":action,null);return result;}
         if(action!=null)switch(action){
             case "play":if(player.isPlaying())player.pause();else if(player.getMediaItemCount()>0){if(player.getPlaybackState()==Player.STATE_IDLE||player.getPlayerError()!=null)player.prepare();player.play();}break;
             case "previous":player.seekToPreviousMediaItem();break;case "next":player.seekToNextMediaItem();break;
-            case "club":case "extended":case "intro":case "trash":toggleFlag(action);break;
+            default:if(TrackFlags.valid(action))toggleFlag(action);break;
         }
         publish();return result;
+    }
+    public boolean sharedMode(){return shared!=null&&shared.active;}
+    void savePrivateResume(){saveResume();}
+    void restorePrivateResume(){queue.clear();restoreResume();}
+    public void setPublicSession(boolean value){publicSession=value;api.settings.edit().putBoolean("publicSession",value).apply();lastPresence=-100000;publishPresence();publish();}
+    private void publishPresence(){
+        long now=SystemClock.elapsedRealtime();if(now-lastPresence<10000)return;lastPresence=now;
+        final JSONObject track=current;final boolean visible=publicSession,room=sharedMode(),playing=selectedPlaying();
+        Api.NETWORK.execute(()->{try{api.call("POST","/api/listening/presence",Api.json("client",presenceClient,"name",android.os.Build.MODEL,"device","android","sequence",System.currentTimeMillis(),"public",visible,"session",room?"room":"own","listening",playing,"title",visible&&track!=null?track.optString("displayTitle"):null,"artist",visible&&track!=null?track.optString("displayArtist"):null));}catch(Exception ignored){}});
     }
     public void publish(){
         if(destroyed)return;
@@ -160,7 +176,7 @@ public final class PlaybackService extends MediaSessionService {
         if(current==null){nm.cancel(42);return;}
         NotificationCompat.Builder b=new NotificationCompat.Builder(this,"tags").setSmallIcon(R.drawable.ic_cratebase)
             .setContentTitle(current.optString("displayTitle")).setContentText("Club · Extended · Intro  |  "+status)
-            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC).setOnlyAlertOnce(true).setOngoing(true)
+            .setVisibility(publicSession?NotificationCompat.VISIBILITY_PUBLIC:NotificationCompat.VISIBILITY_PRIVATE).setOnlyAlertOnce(true).setOngoing(true)
             .setContentIntent(PendingIntent.getActivity(this,0,new Intent(this,MainActivity.class),PendingIntent.FLAG_IMMUTABLE));
         for(String field:new String[]{"club","extended","intro"}){
             String name=field.substring(0,1).toUpperCase(Locale.GERMAN)+field.substring(1);
@@ -171,16 +187,16 @@ public final class PlaybackService extends MediaSessionService {
         if(androidx.core.app.NotificationManagerCompat.from(this).areNotificationsEnabled())nm.notify(42,b.build());
     }
     @Override public MediaSession onGetSession(MediaSession.ControllerInfo controller){return session;}
-    public boolean selectedPlaying(){return remoteMode?remoteConnected&&remoteState.optBoolean("playing"):player!=null&&player.isPlaying();}
-    public long selectedDuration(){return remoteMode?remoteState.optLong("durationMs"):player.getDuration();}
-    public long selectedPosition(){if(!remoteMode)return player.getCurrentPosition();return Math.min(Math.max(0,selectedDuration()),remoteState.optLong("positionMs")+(selectedPlaying()?SystemClock.elapsedRealtime()-remoteUpdated:0));}
-    public void seekSelected(long position){if(remoteMode)remoteCommand("seek",Math.max(0,position));else player.seekTo(position);}
+    public boolean selectedPlaying(){if(sharedMode())return shared.playing();return remoteMode?remoteConnected&&remoteState.optBoolean("playing"):player!=null&&player.isPlaying();}
+    public long selectedDuration(){if(sharedMode())return shared.duration();return remoteMode?remoteState.optLong("durationMs"):player.getDuration();}
+    public long selectedPosition(){if(sharedMode())return shared.position();if(!remoteMode)return player.getCurrentPosition();return Math.min(Math.max(0,selectedDuration()),remoteState.optLong("positionMs")+(selectedPlaying()?SystemClock.elapsedRealtime()-remoteUpdated:0));}
+    public void seekSelected(long position){if(sharedMode()){shared.command("seek",Math.max(0,position));return;}if(remoteMode)remoteCommand("seek",Math.max(0,position));else player.seekTo(position);}
     public void setDesktopVolume(int value){remoteWork(()->{api.call("POST","/api/player/command",Api.json("action","volume","volume",value));return api.get("/api/player");});}
     public int desktopVolume(){return remoteState.optInt("volume",80);}
-    public long remoteDurationAt(int index){if(index==remoteState.optInt("index"))return remoteState.optLong("durationMs");JSONArray tracks=remoteState.optJSONArray("queue");JSONObject track=tracks==null?null:tracks.optJSONObject(index);return track==null?0:track.optLong("durationMs");}
+    public long remoteDurationAt(int index){if(sharedMode())return shared.duration();if(index==remoteState.optInt("index"))return remoteState.optLong("durationMs");JSONArray tracks=remoteState.optJSONArray("queue");JSONObject track=tracks==null?null:tracks.optJSONObject(index);return track==null?0:track.optLong("durationMs");}
     private interface RemoteWork{JSONObject run()throws Exception;}
     private void remoteWork(RemoteWork work){IO.execute(()->{try{JSONObject state=work.run();main.post(()->{if(remoteMode&&!destroyed)applyRemote(state);});}catch(Exception e){main.post(()->{if(destroyed||!remoteMode)return;remoteConnected=false;status="Desktop nicht erreichbar: "+e.getMessage();sessionPlayer.changed();publish();});}});}
-    public void remoteCommand(String action,Long position){remoteWork(()->{api.call("POST","/api/player/command",Api.json("action",action,"positionMs",position));return api.get("/api/player");});}
+    public void remoteCommand(String action,Long position){if(sharedMode()){shared.command(action.equals("play")?"resume":action,position);return;}remoteWork(()->{api.call("POST","/api/player/command",Api.json("action",action,"positionMs",position));return api.get("/api/player");});}
     private void refreshRemote(){if(remoteFetching)return;remoteFetching=true;IO.execute(()->{try{JSONObject state=api.get("/api/player");main.post(()->{if(remoteMode&&!destroyed)applyRemote(state);});}catch(Exception e){main.post(()->{if(remoteMode&&!destroyed){remoteConnected=false;status="Desktop nicht erreichbar: "+e.getMessage();sessionPlayer.changed();publish();}});}finally{main.post(()->remoteFetching=false);}});}
     private void applyRemote(JSONObject state){
         JSONArray rows=state.optJSONArray("queue");JSONObject active=state.optJSONObject("track");
@@ -198,6 +214,7 @@ public final class PlaybackService extends MediaSessionService {
         sessionPlayer.changed();publish();
     }
     public void selectDesktop(boolean transfer){
+        if(sharedMode())shared.leave(false);
         if(switchingDevice)return;
         if(remoteMode){refreshRemote();return;}
         final JSONObject request=transfer&&current!=null?DesktopControl.loadRequest(queue,player.getCurrentMediaItemIndex(),player.getCurrentPosition(),player.getPlayWhenReady()):null;

@@ -24,3 +24,41 @@ android/local.properties
 # Isolated Windows bootstrap verification (downloaded runtimes, not sources)
 .setup-test-local/
 .setup-repair-proof/
+
+# Generated builds, installers, analysis reports and downloaded runtimes
+/artifacts/
+/dist/
+/releases/
+**/__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+node_modules/
+*.log
+*.tmp
+*.dmp
+*.apk
+*.aab
+*.msi
+*.exe
+*.dll
+*.pdb
+*.zip
+*.7z
+*.onnx
+*.gguf
+*.pt
+*.pth
+
+# Personal collections, connection secrets and signing keys
+/*.nml
+.env
+.env.*
+!.env.example
+*.pfx
+*.p12
+*.jks
+*.secrets.json
+Thumbs.db
+Desktop.ini

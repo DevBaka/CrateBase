@@ -30,6 +30,30 @@ internal static class RemotePlaybackChecks
         Check(true,"Remote previous/next use the desktop queue");
         try{Pump(bridge.CommandAsync(new("pause",ExpectedTrackId:queue[0].Id),default));throw new Exception("Stale transfer paused another track");}catch(ArgumentException){Check(audio.State==PlaybackState.Playing,"A stale device handoff cannot pause a newly selected desktop track");}
         player.PauseCommand.Execute(null);Check(!Pump(bridge.ReadAsync(default)).Playing,"Changes made directly on desktop are visible to the remote client");
+        var roomCommands=new List<string>();
+        Task Control(RemotePlaybackCommand command,CancellationToken token){roomCommands.Add(command.Action);return Task.CompletedTask;}
+        Pump(bridge.FollowRoomAsync(queue[0],Path.Combine(folder,queue[0].RelativePath),30000,true,Control,default));
+        Check(player.FollowingRoom&&player.CurrentTrack?.Id==queue[0].Id&&audio.Position.TotalSeconds==30,"Host-room playback uses the existing desktop player and its current-track metadata");
+        Until(()=>player.Waveform?.HasData==true);
+        Check(player.Waveform!.Columns.Count>0,"Shared desktop playback loads the original track waveform without resetting room audio");
+        var seeks=audio.SeekCount;Pump(bridge.FollowRoomAsync(queue[0],Path.Combine(folder,queue[0].RelativePath),32000,true,Control,default));
+        Check(audio.SeekCount==seeks,"Small room-clock drift does not repeatedly seek or interrupt audio");
+        Pump(bridge.FollowRoomAsync(queue[0],Path.Combine(folder,queue[0].RelativePath),90000,true,Control,default));Check(audio.Position.TotalSeconds==90,"Explicit room-position jumps still seek immediately");
+        player.PauseCommand.Execute(null);player.NextCommand.Execute(null);player.SeekToMilliseconds(60000);Dispatcher.UIThread.RunJobs();
+        Check(roomCommands.Contains("pause")&&roomCommands.Contains("next")&&roomCommands.Contains("seek"),"Desktop transport controls are routed back into the listening room");
+        Pump(bridge.FollowRoomAsync(null,null,0,false,null,default));Check(!player.FollowingRoom&&audio.State==PlaybackState.Stopped,"Leaving host-room output releases the desktop player");
+        var original=new Track{LibraryRootId=root.Id,RelativePath="original.wav",Title="Fight For Freedom (Original Mix)",Artist="Acor",DurationMs=338000,Bpm=155,MusicalKey="8m"};
+        var duplicate=new Track{LibraryRootId=root.Id,RelativePath="copy.wav",Title=" Fight For Freedom (Original Mix) ",Artist="ACOR",DurationMs=338500,Bpm=154.99,MusicalKey="11d"};
+        var remix=new Track{LibraryRootId=root.Id,RelativePath="remix.wav",Title="Fight For Freedom (Different Remix)",Artist="Acor",DurationMs=338000};
+        foreach(var item in new[]{original,duplicate,remix}){File.WriteAllBytes(Path.Combine(folder,item.RelativePath),[0]);item.Id=Pump(tracks.UpsertAsync(item));}
+        Check(PlaybackIdentity.Same(original,duplicate)&&!PlaybackIdentity.Same(original,remix),"Duplicate identity ignores BPM/key differences but preserves different remix versions");
+        Pump(player.PlayAsync(original,[original,duplicate,remix]));Pump(player.NextCommand.ExecuteAsync(null));Check(player.CurrentTrack?.Id==remix.Id,"Desktop Next skips a different file/ID of the same recording");
+        player.ShuffleEnabled=true;Pump(player.PlayAsync(original,[original,duplicate,remix]));Pump(player.NextCommand.ExecuteAsync(null));Check(player.CurrentTrack?.Id==remix.Id,"Desktop shuffle also avoids an adjacent duplicate instead of selecting its other file");player.ShuffleEnabled=false;
+        var started=new List<long>();player.TrackStarted+=track=>started.Add(track.Id);var choices=0;
+        Pump(player.StartAutoShuffleAsync(queue[0],ct=>Task.FromResult<Track?>(choices++==0?queue[1]:null)));
+        Pump(player.NextCommand.ExecuteAsync(null));Check(player.CurrentTrack?.Id==queue[1].Id&&started.SequenceEqual(new[]{queue[0].Id,queue[1].Id}),"Desktop auto-shuffle continues beyond its loaded queue and emits actual track starts");
+        Pump(player.NextCommand.ExecuteAsync(null));Check(!player.CanNext,"Exhausted auto-shuffle stops offering unavailable next tracks");
+
     }
     private static T Pump<T>(Task<T> task){Until(()=>task.IsCompleted);return task.GetAwaiter().GetResult();}
     private static void Pump(Task task){Until(()=>task.IsCompleted);task.GetAwaiter().GetResult();}
@@ -41,6 +65,6 @@ internal static class RemotePlaybackChecks
         public PlaybackState State{get;private set;}public TimeSpan Position{get;private set;}public TimeSpan Duration=>TimeSpan.FromSeconds(180);public float Volume{get;set;}
         public event EventHandler? PlaybackEnded{add{}remove{}}public event EventHandler? PositionChanged;
         public void Load(string path){Position=TimeSpan.Zero;}public void Play(){State=PlaybackState.Playing;PositionChanged?.Invoke(this,EventArgs.Empty);}public void Pause(){State=PlaybackState.Paused;PositionChanged?.Invoke(this,EventArgs.Empty);}public void Stop()=>State=PlaybackState.Stopped;
-        public void Seek(TimeSpan value){Position=value;PositionChanged?.Invoke(this,EventArgs.Empty);}public void Dispose(){}
+        public int SeekCount;public void Seek(TimeSpan value){SeekCount++;Position=value;PositionChanged?.Invoke(this,EventArgs.Empty);}public void Dispose(){}
     }
 }

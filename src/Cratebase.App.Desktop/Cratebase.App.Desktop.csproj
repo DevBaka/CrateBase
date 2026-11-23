@@ -13,6 +13,11 @@
   </ItemGroup>
 
   <ItemGroup>
+    <!-- SIPSorcery requires these versions; keep the self-contained ASP.NET runtime
+         from publishing its older shared-framework assemblies over the NuGet assets. -->
+    <PackageReference Include="Microsoft.Extensions.Logging.Abstractions" Version="10.0.11" GeneratePathProperty="true" />
+    <PackageReference Include="Microsoft.Extensions.DependencyInjection.Abstractions" Version="10.0.11" GeneratePathProperty="true" />
+    <PackageReference Include="System.Diagnostics.DiagnosticSource" Version="10.0.11" GeneratePathProperty="true" />
     <PackageReference Include="Avalonia" Version="12.1.1" />
     <PackageReference Include="Avalonia.Controls.DataGrid" Version="12.1.1" />
     <PackageReference Include="Avalonia.Desktop" Version="12.1.1" />
@@ -39,4 +44,15 @@
     <ProjectReference Include="..\Cratebase.Import\Cratebase.Import.csproj" />
     <ProjectReference Include="..\Cratebase.Analysis\Cratebase.Analysis.csproj" />
   </ItemGroup>
+  <!-- PreserveNewest can retain an older assembly in an existing installation when
+       its filesystem timestamp is newer. Force the versions required by deps.json. -->
+  <Target Name="EnsureServerPackageAssemblies" AfterTargets="Publish">
+    <ItemGroup>
+      <ServerPackageAssembly Include="$(PkgMicrosoft_Extensions_Logging_Abstractions)/lib/net8.0/Microsoft.Extensions.Logging.Abstractions.dll" />
+      <ServerPackageAssembly Include="$(PkgMicrosoft_Extensions_DependencyInjection_Abstractions)/lib/net8.0/Microsoft.Extensions.DependencyInjection.Abstractions.dll" />
+      <ServerPackageAssembly Include="$(PkgSystem_Diagnostics_DiagnosticSource)/lib/net8.0/System.Diagnostics.DiagnosticSource.dll" />
+    </ItemGroup>
+    <Copy SourceFiles="@(ServerPackageAssembly)" DestinationFolder="$(PublishDir)" SkipUnchangedFiles="false" />
+  </Target>
+  <ItemGroup><Content Include="../Cratebase.Server/Web/*" Link="Web/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" /></ItemGroup>
 </Project>

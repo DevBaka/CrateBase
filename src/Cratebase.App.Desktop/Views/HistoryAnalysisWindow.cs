@@ -15,7 +15,7 @@ using Cratebase.Import;
 
 namespace Cratebase.App.Desktop.Views;
 
-public sealed class HistoryAnalysisWindow : Window
+public sealed partial class HistoryAnalysisWindow : Window
 {
     private readonly HistoryAudioAnalyzer _analyzer;
     private readonly Func<IReadOnlyList<SetTracklistMarker>,Task> _apply;
@@ -46,6 +46,7 @@ public sealed class HistoryAnalysisWindow : Window
         var inputs=new StackPanel{Spacing=6};
         inputs.Children.Add(new TextBlock{Text="History liefert Kandidaten; die Einsatzzeiten werden auf der ersten Audiospur der Aufnahme gesucht. Ergebnisse bitte vor Veröffentlichung prüfen.",TextWrapping=TextWrapping.Wrap});
         inputs.Children.Add(FileRow(_history,"History auswählen …",["*.nml"]));inputs.Children.Add(FileRow(_recording,"Aufnahme auswählen …",["*.mp4","*.mkv","*.mov","*.wav","*.flac","*.mp3","*.m4a"]));panel.Children.Add(inputs);
+        inputs.Children.Add(Button("Letzte Traktor-Historys finden …",PickRecentHistoryAsync));
         var actions=new WrapPanel();actions.Children.Add(Button("Audio-Abgleich starten",AnalyzeAsync));
         var cancel=new Button{Content="Abbrechen"};cancel.Click+=(_,_)=>_job?.Cancel();actions.Children.Add(cancel);
         actions.Children.Add(Button("Bericht öffnen …",OpenReportAsync));Grid.SetRow(actions,1);panel.Children.Add(actions);
@@ -57,7 +58,7 @@ public sealed class HistoryAnalysisWindow : Window
         _matches.Columns.Add(new DataGridTextColumn{Header="Zeit",Binding=new Binding("Timestamp"),Width=new DataGridLength(120),MinWidth=110,IsReadOnly=true});
         _matches.Columns.Add(new DataGridTextColumn{Header="Treffer",Binding=new Binding("EvidenceCount"),Width=new DataGridLength(70),IsReadOnly=true});
         foreach(var c in new[]{("Start (Sekunden, editierbar)","Start",165d),("Ende (Sek.)","End",90d),("Artist","Artist",170d),("Titel","Title",310d),("Prüfstatus","Assessment",230d),("Belegte Sekunden","SupportSeconds",105d)})
-            _matches.Columns.Add(new DataGridTextColumn{Header=c.Item1,Binding=new Binding(c.Item2),Width=new DataGridLength(c.Item3),IsReadOnly=c.Item2!="Start"});
+            _matches.Columns.Add(new DataGridTextColumn{Header=c.Item1,Binding=new Binding(c.Item2),Width=new DataGridLength(c.Item3),IsReadOnly=c.Item2 is not ("Start" or "Artist" or "Title")});
         _matches.CellEditEnded+=(_,_)=>RefreshPreview();_matches.DoubleTapped+=async(_,_)=>await Guard(PreviewAsync);
         _matches.SelectionChanged+=(_,_)=>_review.Select(_matches.SelectedItem as HistoryAudioMatch);
         var body=new Grid{ColumnDefinitions=new("*,0,0"),ColumnSpacing=0};body.Children.Add(_matches);
@@ -69,10 +70,11 @@ public sealed class HistoryAnalysisWindow : Window
         var review=new StackPanel{Spacing=5};review.Children.Add(_issues);review.Children.Add(new Expander{Header="Nicht nachgewiesene Tracks / Analysefehler",Content=_unmatched,HorizontalAlignment=HorizontalAlignment.Stretch});
         var export=new StackPanel{Spacing=5};export.Children.Add(_mashups);_mashups.IsCheckedChanged+=(_,_)=>RefreshPreview();export.Children.Add(_compact);_compact.IsCheckedChanged+=(_,_)=>RefreshPreview();export.Children.Add(_preview);export.Children.Add(_chapterHint);
         review.Children.Add(new Expander{Header="YouTube-Export · Vorschau und Optionen",Content=export,HorizontalAlignment=HorizontalAlignment.Stretch});Grid.SetRow(review,5);panel.Children.Add(review);
-        var output=new WrapPanel();output.Children.Add(Button("Treffer in Aufnahme vorhören",PreviewAsync));var stop=new Button{Content="■ Stop"};stop.Click+=(_,_)=>StopAudio();output.Children.Add(stop);
+        var output=new WrapPanel();
+        output.Children.Add(Button("Video schneiden & gestalten …",()=>{_matches.CommitEdit();var tracks=_report?.Matches.Where(m=>m.Include).Select(m=>new SetVideoTrack{Start=m.Start,End=m.End,Artist=m.Artist,Title=m.Title,OriginalTitle=m.Title}).ToArray();new SetVideoWindow(Path.GetDirectoryName(_directory)!,ffmpeg,_recording.Text??"",_preview.Text??"",tracks,_pauseLibrary).Show(this);return Task.CompletedTask;}));output.Children.Add(Button("Treffer in Aufnahme vorhören",PreviewAsync));var stop=new Button{Content="■ Stop"};stop.Click+=(_,_)=>StopAudio();output.Children.Add(stop);
         output.Children.Add(Button("YouTube-Text kopieren",async()=>{RefreshPreview();if(Clipboard!=null)await Clipboard.SetTextAsync(_preview.Text??"");}));
         output.Children.Add(Button("Text + Prüfbericht speichern …",SaveAsync));
-        output.Children.Add(Button("Thumbnail & Titel …",()=>{var artwork=new SetArtworkWindow(Path.GetDirectoryName(_directory)!,ffmpeg,_recording.Text??"",_preview.Text??"");artwork.Show(this);return Task.CompletedTask;}));
+        output.Children.Add(Button("Thumbnail & Titel …",()=>{var artwork=new SetArtworkWindow(Path.GetDirectoryName(_directory)!,ffmpeg,_recording.Text??"",_preview.Text??"",_pauseLibrary);artwork.Show(this);return Task.CompletedTask;}));
         output.Children.Add(Button("Auswahl in Recorder-Tracklist übernehmen",async()=>{if(_report==null)return;ValidateSelection();await _apply(_report.Markers(_mashups.IsChecked==true));_status.Text="Auswahl übernommen. Bestehende Recorder-Marker wurden beibehalten.";}));Grid.SetRow(output,6);panel.Children.Add(output);
         Content=panel;
         Closed+=(_,_)=>{_lifetime.Cancel();_job?.Cancel();_review.Dispose();};
@@ -80,7 +82,7 @@ public sealed class HistoryAnalysisWindow : Window
     private Control FileRow(TextBox text,string label,string[] extensions)
     {
         var row=new Grid{ColumnDefinitions=new("*,Auto"),ColumnSpacing=8};row.Children.Add(text);
-        var pick=Button(label,async()=>{var chosen=await StorageProvider.OpenFilePickerAsync(new(){Title=label,AllowMultiple=false,FileTypeFilter=[new(label){Patterns=extensions}]});if(chosen.FirstOrDefault()?.TryGetLocalPath() is {} path)text.Text=path;});
+        var pick=Button(label,async()=>{var chosen=await StorageProvider.OpenFilePickerAsync(new(){Title=label,AllowMultiple=false,FileTypeFilter=[new(label){Patterns=extensions}]});if(chosen.FirstOrDefault()?.TryGetLocalPath() is {} path){text.Text=path;if(ReferenceEquals(text,_history))_historySources=[];}});
         Grid.SetColumn(pick,1);row.Children.Add(pick);return row;
     }
     private Button Button(string label,Func<Task> action)
@@ -98,7 +100,8 @@ public sealed class HistoryAnalysisWindow : Window
         // may cross into the background NML reader.
         var historyPath=_history.Text;var recordingPath=_recording.Text;
         if(string.IsNullOrWhiteSpace(historyPath)||string.IsNullOrWhiteSpace(recordingPath))throw new InvalidOperationException("Bitte History und Aufnahme auswählen.");
-        var tracks=await Task.Run(()=>TraktorHistoryReader.Read(historyPath),_job!.Token);
+        var sources=_historySources.Length>0?_historySources.ToArray():[historyPath];
+        var tracks=await Task.Run(()=>ReadHistoryCandidates(sources,_job!.Token),_job!.Token);
         _status.Text=$"{tracks.Count} History-Kandidaten. Audio-Abgleich läuft lokal; je nach Set-Länge dauert dies mehrere Minuten.";
         var report=await _analyzer.AnalyzeAsync(recordingPath,tracks,new Progress<string>(message=>_status.Text=message),_job.Token);
         ApplyReport(report);

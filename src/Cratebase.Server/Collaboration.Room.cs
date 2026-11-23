@@ -1,0 +1,169 @@
+using System.Collections.Concurrent;
+using System.Text.Json;
+using Cratebase.Core.Models;
+using Microsoft.AspNetCore.Http;
+namespace Cratebase.Server;
+
+public sealed record CollabRoomEntry(Guid Id,long TrackId,string AddedBy,string Title="",string Artist="",string? ContentHash=null,bool Automatic=false);
+public sealed record CollabRoomState(long Revision,CollabRoomEntry[] Queue,int Index,bool Playing,double PositionMs,DateTime ServerUtc,string ChangedBy,CollabTrack? Track,string PlaybackMode="order",RoomMixInfo? Mix=null,string MixStyle="off",bool HostPlaybackAvailable=false,bool HostPlayback=false,bool LinkDownloadsAvailable=false,Guid? HistorySessionId=null,ShufflePreferences? ShufflePreferences=null,string? MixStatus=null,long? RootId=null);
+public sealed record CollabRoomCommand(string Action,long Revision,Guid Operation,long? TrackId=null,Guid? EntryId=null,double? PositionMs=null,string? PlaybackMode=null,string? MixStyle=null,RoomMixMarkers? Markers=null,long? ExpectedNextTrackId=null,string? OutputDevice=null,ShufflePreferences? ShufflePreferences=null);
+
+public sealed partial class Collaboration
+{
+    // Listening sessions deliberately stop on owner restart; no unattended persisted playback.
+    private sealed class Room
+    {
+        public string? MixError;public string MixStyle="off";public RoomMixMarkers? Markers;public long MixNext;public string? MixKey;public Task<RoomMixResult>? MixJob;public CancellationTokenSource? MixCancel;public bool MixActive;
+        public string Mode="order";public RoomSource? Source;public ShufflePreferences Preferences=new();public Guid? HistorySessionId;public Guid? LoggedHistoryEntry;
+        public Track? LastAudible;public Guid? LastAudibleEntry;
+        public long Revision=1;public List<CollabRoomEntry> Queue=[];public int Index=-1;public bool Playing;
+        public double PositionMs;public DateTime Updated=DateTime.UtcNow;public string ChangedBy="";
+        public Dictionary<Guid,DateTime> Operations=[];
+        public double Position(DateTime now)=>PositionMs+(Playing?(now-Updated).TotalMilliseconds:0);
+    }
+    private const int PendingRoomLimit=200;
+    private static int PendingRoomCount(Room room)=>room.Index<0?0:Math.Max(0,room.Queue.Count-room.Index-1);
+    private static void TrimRoomHistory(Room room)
+    {
+        // The durable listening history is separate; retain only a small window for Previous.
+        var remove=Math.Max(0,(room.Index<0?room.Queue.Count:room.Index)-20);
+        if(remove>0){room.Queue.RemoveRange(0,remove);if(room.Index>=0)room.Index-=remove;room.Revision++;}
+    }
+    private readonly ConcurrentDictionary<long,Room> rooms=new();private readonly SemaphoreSlim roomGate=new(1,1);
+    private async Task HandleRoomAsync(HttpContext context,CollabGrant grant,PlaylistNode[] scope,StreamCache cache,ServerSettings settings)
+    {
+        if(!grant.Rights.Stream||!grant.Rights.ListenTogether)throw new UnauthorizedAccessException("Einladung erlaubt kein gemeinsames Hören.");
+        var ct=context.RequestAborted;CollabRoomCommand? command=null;
+        if(HttpMethods.IsPost(context.Request.Method))command=await context.Request.ReadFromJsonAsync<CollabRoomCommand>(ct)??throw new ArgumentException("Raumaktion fehlt.");
+        else if(!HttpMethods.IsGet(context.Request.Method)){context.Response.StatusCode=405;return;}
+        var groupState=await ReadAsync(ct);var group=groupState.Collections.FirstOrDefault(c=>c.RootId==grant.RootId&&c.Shared);
+        if(group!=null&&groupState.GroupOwners.TryGetValue(group.Id,out var owner)&&owner!=groupState.HostId)
+        {
+            var connection=groupState.Connections.FirstOrDefault(p=>p.Cached?.HostId==owner&&groupState.Mirrors.Any(m=>m.CollectionId==group.Id&&m.PeerId==p.Id))??throw new InvalidOperationException("Gemeinsamer Hörraum-Besitzer nicht verbunden.");
+            using var client=new CollaborationClient(this,tracks,roots,playlists);
+            if(command?.Action is "play" or "enqueue")
+            {
+                if(command.TrackId is not {} localId)throw new ArgumentException("Track fehlt.");await ListeningTrack(localId,grant,scope,ct);
+                var hash=groupState.FileHashes.GetValueOrDefault(localId);var remote=hash==null?null:Offline.FindHash(connection.Id,hash);
+                if(remote==null)throw new ArgumentException("Track noch nicht zum gemeinsamen Hörraum-Besitzer synchronisiert. Bitte kurz warten und erneut versuchen.");
+                command=command with{TrackId=remote.Id};
+            }
+            var shared=command==null?await client.RoomAsync(connection,ct):await client.RoomCommandAsync(connection,command,ct);
+            var queue=shared.Queue.Select(e=>e with{TrackId=e.ContentHash is {} hash?groupState.SharedFiles.GetValueOrDefault(group.Id.ToString("N")+":"+hash):0}).ToArray();
+            var playing=shared.Track?.ContentHash is {} playingHash?groupState.SharedFiles.GetValueOrDefault(group.Id.ToString("N")+":"+playingHash):0;
+            var local=playing>0?await tracks.GetByIdAsync(playing,ct):null;
+            await context.Response.WriteAsJsonAsync(shared with{RootId=grant.RootId,Queue=queue,Track=local==null?null:SharedDto(local,groupState)},ct);return;
+        }
+        await roomGate.WaitAsync(ct);
+        try
+        {
+            var current=await ReadAsync(ct);if(RoomGrant(current,grant.Id)==null){context.Response.StatusCode=401;return;}
+            var room=rooms.GetOrAdd(grant.RootId,_=>new());if(room.Revision==1&&room.Queue.Count==0){var savedStyle=await state.ReadAsync("room-automix-style:"+grant.RootId,ct);if(savedStyle is "off" or "short" or "smooth" or "genre")room.MixStyle=savedStyle;}var now=DateTime.UtcNow;
+            Track? track=null;
+            async Task<Track?> CurrentTrack()
+            {
+                while(room.Index>=0&&room.Index<room.Queue.Count)
+                {
+                    try{var selected=await ListeningTrack(room.Queue[room.Index].TrackId,grant,scope,ct);
+                        if(room.Queue[room.Index].Id!=room.LastAudibleEntry&&PlaybackIdentity.Same(room.LastAudible,selected)){room.Queue.RemoveAt(room.Index);room.PositionMs=0;room.Revision++;continue;}
+                        room.Source?.Played.Add(selected.Id);if(room.MixJob?.IsCompletedSuccessfully==true&&room.MixJob.Result.Info.TrackId!=selected.Id)room.MixActive=false;return selected;}
+                    catch(KeyNotFoundException){room.Queue.RemoveAt(room.Index);room.PositionMs=0;room.Updated=now;room.Revision++;}
+                }
+                var next=await ContinueRoomAsync(room,grant,ct);
+                if(next!=null){
+                    room.Queue.Add(new(Guid.NewGuid(),next.Id,"Automatisch",next.DisplayTitle,next.DisplayArtist,current.FileHashes.GetValueOrDefault(next.Id),Automatic:true));room.Index=room.Queue.Count-1;room.Revision++;return next;}
+                room.Index=-1;room.Playing=false;room.PositionMs=0;return null;
+            }
+            track=await CurrentTrack();
+            double EffectiveDuration()=>room.MixActive&&room.MixJob?.IsCompletedSuccessfully==true?room.MixJob.Result.Info.Markers.EndMs:track?.DurationMs??0;
+            while(room.Playing&&track is {DurationMs:>0}&&room.Position(now)>=EffectiveDuration())
+            {
+                var remainder=room.Position(now)-EffectiveDuration();var mix=room.MixActive&&room.MixJob?.IsCompletedSuccessfully==true?room.MixJob.Result.Info:null;room.MixActive=false;room.MixKey=null;room.Markers=null;room.Index++;room.PositionMs=remainder+(mix==null?0:mix.Markers.IncomingMs+(mix.Markers.EndMs-mix.Markers.StartMs)*mix.Tempo);room.Updated=now;room.Revision++;track=await CurrentTrack();
+            }
+            TrimRoomHistory(room);
+            if(command!=null)
+            {
+                if(command.Operation==Guid.Empty)throw new ArgumentException("Operations-ID fehlt.");
+                if(!room.Operations.ContainsKey(command.Operation))
+                {
+                    if(command.Revision!=room.Revision){context.Response.StatusCode=409;return;}
+                    var position=room.Position(now);var action=command.Action;
+                    // Validate everything before changing room state.
+                    Track? requested=null;
+                    if(action is "enqueue" or "play")
+                    {
+                        if(command.TrackId is not {} id)throw new ArgumentException("Track auswählen.");requested=await ListeningTrack(id,grant,scope,ct);
+                        if(action=="enqueue"&&room.Index>=0&&room.Queue.Skip(room.Index+1).Count(e=>!e.Automatic)>=PendingRoomLimit)throw new ArgumentException("Warteschlange voll (200 noch ausstehende Tracks). Jetzt abspielen bleibt möglich.");
+                        var sourceRoot=(await roots.GetAllAsync(ct)).FirstOrDefault(r=>r.Id==requested.LibraryRootId);
+                        if(sourceRoot==null||!File.Exists(LibraryServer.ContainedPath(sourceRoot.Path,requested.RelativePath)))throw new ArgumentException("Track beim Besitzer nicht erreichbar.");
+                    }
+                    if(action=="output"&&(command.OutputDevice is not ("browser" or "desktop")||command.OutputDevice=="desktop"&&!settings.AllowHostRoomPlayback))throw new ArgumentException("Desktop-Wiedergabe muss in den Server-Einstellungen erlaubt sein.");
+                    if(action=="automix"&&command.MixStyle is not ("off" or "short" or "smooth" or "genre"))throw new ArgumentException("Ungültiger Automix-Stil.");
+                    if(action=="markers"){if(track==null||room.Index+1>=room.Queue.Count||command.Markers==null||command.TrackId!=track.Id||command.ExpectedNextTrackId!=room.Queue[room.Index+1].TrackId)throw new ArgumentException("Zwei Tracks und Marker benötigt.");var incoming=await ListeningTrack(room.Queue[room.Index+1].TrackId,grant,scope,ct);RoomMixRenderer.Validate(command.Markers,track,incoming,track.Bpm is >0&&incoming.Bpm is >0?track.Bpm.Value/incoming.Bpm.Value:1);if(command.Markers.StartMs<room.Position(now)+5000)throw new ArgumentException("Marker mindestens fünf Sekunden vor der aktuellen Position setzen oder den Track neu starten.");}
+                    command.ShufflePreferences?.Validate();if(command.PlaybackMode!=null&&command.PlaybackMode is not ("off" or "order" or "shuffle" or "dj"))throw new ArgumentException("Ungültiger Wiedergabemodus.");
+                    if(action=="mode"&&command.PlaybackMode is not ("off" or "order" or "shuffle" or "dj"))throw new ArgumentException("Ungültiger Wiedergabemodus.");
+                    if(action=="seek"&&(command.PositionMs is not {} seek||!double.IsFinite(seek)||seek<0||track==null||track.DurationMs<=0||seek>=EffectiveDuration()))throw new ArgumentException("Ungültige Abspielposition.");
+                    var remove=action=="remove"?room.Queue.FindIndex(e=>e.Id==command.EntryId):-1;
+                    if(action=="remove"&&remove<0)throw new ArgumentException("Warteschlangeneintrag fehlt.");
+                    switch(action)
+                    {
+                        case "enqueue":
+                            if(PendingRoomCount(room)>=PendingRoomLimit)for(var i=room.Queue.Count-1;i>room.Index;i--)if(room.Queue[i].Automatic)room.Queue.RemoveAt(i);
+                            var insertion=room.Queue.FindIndex(Math.Max(0,room.Index+1),e=>e.Automatic);
+                            if(insertion<0)insertion=room.Queue.Count;
+                            room.Queue.Insert(insertion,new(Guid.NewGuid(),requested!.Id,grant.Label,requested.DisplayTitle,requested.DisplayArtist,current.FileHashes.GetValueOrDefault(requested.Id)));
+                            if(room.Index<0){room.Index=insertion;position=0;room.Playing=true;room.MixActive=false;room.MixKey=null;room.Markers=null;}
+                            break;
+                        case "play":
+                            if(PlaybackIdentity.Same(track,requested))
+                            {
+                                if(context.Items["room-source"] is RoomSource sameSource){room.Source?.ShuffleCancel?.Cancel();room.Source=sameSource;}
+                                if(command.PlaybackMode!=null)room.Mode=command.PlaybackMode;room.Playing=true;break;
+                            }
+                            if(command.ShufflePreferences!=null)room.Preferences=command.ShufflePreferences;if(command.PlaybackMode!=null)room.Mode=command.PlaybackMode;
+                            room.Source?.ShuffleCancel?.Cancel();room.MixActive=false;room.MixKey=null;room.Markers=null;room.Source=context.Items["room-source"] as RoomSource;
+                            // Starting now must never be blocked by the pending limit or skip manual requests.
+                            if(room.Index<0)room.Queue.Clear();
+                            else
+                            {
+                                for(var i=room.Queue.Count-1;i>room.Index;i--)if(room.Queue[i].Automatic)room.Queue.RemoveAt(i);
+                                var queuedOccurrence=room.Queue.FindIndex(room.Index+1,e=>e.TrackId==requested!.Id);
+                                if(queuedOccurrence>=0)room.Queue.RemoveAt(queuedOccurrence);
+                            }
+                            var playIndex=room.Index+1;
+                            room.Queue.Insert(playIndex,new(Guid.NewGuid(),requested!.Id,grant.Label,requested.DisplayTitle,requested.DisplayArtist,current.FileHashes.GetValueOrDefault(requested.Id)));
+                            room.Index=playIndex;room.Playing=true;position=0;break;
+                        case "output":HostRoomRoot=command.OutputDevice=="desktop"?grant.RootId:null;break;
+                        case "automix":if(command.PlaybackMode!=null)room.Mode=command.PlaybackMode;await state.WriteAsync("room-automix-style:"+grant.RootId,command.MixStyle!,ct);room.MixStyle=command.MixStyle!;room.MixActive=false;room.MixKey=null;room.Markers=null;room.MixCancel?.Cancel();room.MixJob=null;break;
+                        case "markers":room.Markers=command.Markers;room.MixActive=false;room.MixKey=null;break;
+                        case "mode":room.Mode=command.PlaybackMode!;if(command.ShufflePreferences!=null)room.Preferences=command.ShufflePreferences;if(room.Source!=null){room.Source.Exhausted=false;room.Source.ShuffleCancel?.Cancel();room.Source.ShuffleTask=null;}break;
+                        case "pause":room.Playing=false;break;
+                        case "resume":if(track!=null)room.Playing=true;break;
+                        case "seek":position=command.PositionMs!.Value;break;
+                        case "next":room.Index++;position=0;room.MixActive=false;room.MixKey=null;room.Markers=null;break;
+                        case "previous":room.MixActive=false;room.MixKey=null;room.Markers=null;room.Index=Math.Max(0,room.Index-1);position=0;break;
+                        case "remove":room.Queue.RemoveAt(remove);if(remove<room.Index)room.Index--;else if(remove==room.Index)position=0;break;
+                        case "clear":room.LastAudible=null;room.LastAudibleEntry=null;room.HistorySessionId=null;room.LoggedHistoryEntry=null;room.Source?.ShuffleCancel?.Cancel();room.MixActive=false;room.MixKey=null;room.MixCancel?.Cancel();room.MixJob=null;room.Source=null;room.Queue.Clear();room.Index=-1;room.Playing=false;position=0;break;
+                        default:throw new ArgumentException("Unbekannte Raumaktion.");
+                    }
+                    room.PositionMs=position;room.Updated=now;room.ChangedBy=grant.Label;room.Revision++;
+                    if(room.Operations.Count>=512)foreach(var old in room.Operations.OrderBy(p=>p.Value).Take(256).ToArray())room.Operations.Remove(old.Key);
+                    room.Operations[command.Operation]=now;track=await CurrentTrack();
+                }
+            }
+            TrimRoomHistory(room);
+            await StartRoomShufflePreparationAsync(room,ct);
+            if(room.Playing&&track!=null&&room.Index>=0&&room.Index<room.Queue.Count&&room.LoggedHistoryEntry!=room.Queue[room.Index].Id)
+            {
+                room.LastAudible=track;room.LastAudibleEntry=room.Queue[room.Index].Id;
+                var history=new Cratebase.Core.Services.ListeningSessionStore(state,playlists,tracks);
+                room.HistorySessionId??=(await history.CreateAsync("Hörraum · "+(current.Collections.FirstOrDefault(c=>c.RootId==grant.RootId)?.Name??grant.Label),room.Source==null?"Manuelle Warteschlange":room.Source.Label,grant.RootId,ct)).Id;
+                await history.AppendAsync(room.HistorySessionId.Value,room.Queue[room.Index].Id,track,ct);room.LoggedHistoryEntry=room.Queue[room.Index].Id;
+            }
+            room.MixError=null;try{await PrepareRoomMix(room,track,grant,scope,settings,cache,ct);}catch(Exception ex) when(ex is IOException or KeyNotFoundException or ArgumentException){room.MixActive=false;room.MixError=ex.Message;}
+            var mixStatus=room.MixStyle=="off"?"Automix aus":room.MixError??(room.MixJob?.IsFaulted==true?"Keine Überblendung: "+room.MixJob.Exception!.GetBaseException().Message:room.MixActive?"Überblendung bereit":room.MixJob?.IsCompletedSuccessfully==true?"Analyse zu spät fertig – nächster Start nutzt sie":room.MixJob!=null?"Übergang wird analysiert und vorbereitet":"Nächsten Track einreihen oder automatisch weiter aktivieren");
+            await context.Response.WriteAsJsonAsync(new CollabRoomState(room.Revision,room.Queue.ToArray(),room.Index,room.Playing,room.Position(now),now,room.ChangedBy,track==null?null:SharedDto(track,current) with{DurationMs=checked((int)EffectiveDuration())},room.Mode,room.MixActive&&room.MixJob?.IsCompletedSuccessfully==true?room.MixJob.Result.Info:null,room.MixStyle,settings.AllowHostRoomPlayback,HostRoomRoot==grant.RootId,settings.AllowListeningDownloads&&grant.Rights.QueueLinks,room.HistorySessionId,room.Preferences,mixStatus,grant.RootId),ct);
+        }
+        finally{roomGate.Release();}
+    }
+}

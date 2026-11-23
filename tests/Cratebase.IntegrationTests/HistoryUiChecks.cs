@@ -58,6 +58,23 @@ internal static class HistoryUiChecks
         var status=window.GetLogicalDescendants().OfType<TextBlock>().Single(t=>t.Name=="HistoryAnalysisStatus").Text;
         Check(status=="Aufnahme nicht erreichbar.","Actual Analyze button reads NML in the background without accessing UI controls from a worker: "+status);
         Check(table.ItemsSource!.Cast<HistoryAudioMatch>().Count()==2,"Failed analysis keeps the previous review results intact");
+        var secondHistory=Path.Combine(work,"another-session.nml");File.WriteAllText(secondHistory,File.ReadAllText(history).Replace("fixture.wav","another.wav"));
+        File.SetLastWriteTimeUtc(history,DateTime.UtcNow.AddYears(10));File.SetLastWriteTimeUtc(secondHistory,DateTime.UtcNow.AddYears(10).AddMinutes(1));
+        File.WriteAllText(Path.Combine(work,"history-search-folders.json"),System.Text.Json.JsonSerializer.Serialize(new[]{work}));
+        Click("Letzte Traktor-Historys finden …");
+        var recent=window.OwnedWindows.Single(w=>w.Title=="Passende Traktor-History suchen");
+        var recentTable=recent.GetLogicalDescendants().OfType<DataGrid>().Distinct().Single(t=>t.Name=="RecentTraktorHistories");
+        WaitFor(()=>recentTable.ItemsSource?.Cast<object>().Any()==true);
+        var limit=recent.GetLogicalDescendants().OfType<ComboBox>().Distinct().Single(c=>c.Name=="RecentHistoryLimit");limit.SelectedItem=10;
+        WaitFor(()=>recentTable.ItemsSource!.Cast<object>().Count()<=10&&recent.GetLogicalDescendants().OfType<Button>().First(b=>b.Content as string=="Aktualisieren").IsEnabled);
+        Check(recentTable.ItemsSource!.Cast<object>().Count() is >0 and <=10,"Recent-history picker discovers sessions and applies its 10-file limit in the background");
+        var recentRows=recentTable.ItemsSource!.Cast<object>().Take(2).ToArray();foreach(var row in recentRows)row.GetType().GetProperty("Include")!.SetValue(row,true);
+        using(var bitmap=new Avalonia.Media.Imaging.RenderTargetBitmap(new PixelSize((int)recent.Bounds.Width,(int)recent.Bounds.Height),new Vector(96,96))){bitmap.Render(recent);bitmap.Save(Path.Combine(work,"recent-histories.png"),new Avalonia.Media.Imaging.PngBitmapEncoderOptions());}
+        recent.GetLogicalDescendants().OfType<Button>().Distinct().Single(b=>b.Content as string=="Markierte Historys gemeinsam prüfen").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        WaitFor(()=>!recent.IsVisible);
+        var sources=(string[])typeof(HistoryAnalysisWindow).GetField("_historySources",System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic)!.GetValue(window)!;
+        Check(sources.Length==recentRows.Length&&window.GetLogicalDescendants().OfType<TextBox>().Single(t=>t.Name=="HistoryNmlPath").Text!.Contains("Historys"),"Marked recent histories become one explicit audio-analysis candidate pool");
+        void WaitFor(Func<bool> condition){var until=DateTime.UtcNow.AddSeconds(15);while(!condition()){Dispatcher.UIThread.RunJobs();if(DateTime.UtcNow>until)throw new TimeoutException("Recent history UI");Thread.Sleep(5);}Dispatcher.UIThread.RunJobs();}
         if(reportPath!=null)
         {
             var real=System.Text.Json.JsonSerializer.Deserialize<HistoryAudioReport>(File.ReadAllText(reportPath),new System.Text.Json.JsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web))!;

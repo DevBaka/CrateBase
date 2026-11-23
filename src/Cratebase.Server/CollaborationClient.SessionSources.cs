@@ -1,0 +1,32 @@
+using System.Text.Json;
+namespace Cratebase.Server;
+public sealed partial class CollaborationClient
+{
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<(Guid Owner,Guid Peer),DateTime> lastSourcePublish=new();
+    public async Task<CollabConnection> OpenSessionSourceAsync(CollabInvitation invitation,CancellationToken ct=default)
+    {
+        if(!invitation.Encrypted||invitation.Key.Length!=64||!invitation.Key.All(Uri.IsHexDigit)||invitation.Addresses?.Length>16)throw new ArgumentException("Ungültige geschützte Freigabe.");
+        var addresses=new[]{invitation.Address,invitation.AlternateAddress}.Concat(invitation.Addresses??[]).Where(a=>!string.IsNullOrWhiteSpace(a)).Select(a=>NormalizeAddress(a!,true)).Distinct().Take(16).ToArray();
+        var peer=new CollabConnection(Guid.NewGuid(),invitation.Name??"Session-Freigabe",addresses.First(),invitation.Key,true,Encrypted:true,Addresses:addresses);
+        var found=await ProbeInvitationAsync(peer,addresses,ct);return peer with{Address=found.Address,Cached=found.Catalog};
+    }
+    internal Task<HttpResponseMessage> ForwardSessionAsync(CollabConnection peer,string route,HttpMethod method,JsonElement? body,string? range,CancellationToken ct)=>Send(peer,route,ct,method,body,range:range);
+    public async Task<CollabRoomState> SessionQueueAsync(CollabConnection room,SessionQueueRequest request,CancellationToken ct=default)
+    {using var response=await Send(room,"session-add",ct,HttpMethod.Post,request,operation:request.Operation);return await Metadata<CollabRoomState>(response,ct);}
+    public async Task RefreshSessionSourcesNowAsync(CollabConnection peer,CancellationToken ct=default){lastSourcePublish.TryRemove(((await store.ReadAsync(ct)).HostId,peer.Id),out _);await RefreshSessionSourcesAsync(peer,ct);}
+    internal async Task RefreshSessionSourcesAsync(CollabConnection peer,CancellationToken ct)
+    {
+        var state=await store.ReadAsync(ct);if(peer.Cached?.Rights.ListenTogether!=true)return;
+        var ownRoot=await store.LocalSessionRootAsync(peer,ct);
+        var identity=(state.HostId,peer.Id);if(lastSourcePublish.TryGetValue(identity,out var sent)&&DateTime.UtcNow-sent<TimeSpan.FromSeconds(20))return;
+        lastSourcePublish[identity]=DateTime.UtcNow;
+        var local=store.LocalSessionSources(ownRoot);
+        await store.RenewSessionSourcesAsync(ownRoot,ct);
+        using var response=await Send(peer,"session-sources",ct,HttpMethod.Post,new SessionSourcePost(state.HostId,Environment.MachineName,local));
+        var offers=await Metadata<SessionSource[]>(response,ct);if(offers.Length>128)throw new IOException("Zu viele Session-Freigaben.");
+        var active=offers.Where(s=>s.HostId!=state.HostId).Select(s=>s.Id).ToHashSet();
+        foreach(var old in store.SessionPeers.Keys.Where(id=>!active.Contains(id)))store.SessionPeers.TryRemove(old,out _);
+        foreach(var offer in offers.Where(s=>s.HostId!=state.HostId))if(!store.SessionPeers.ContainsKey(offer.Id))
+        {var source=peer with{Id=offer.Id,Name=offer.Participant+" · "+offer.Name,SessionSourceId=offer.Id};store.SessionPeers[offer.Id]=source with{Cached=await CatalogAsync(source,ct)};}
+    }
+}

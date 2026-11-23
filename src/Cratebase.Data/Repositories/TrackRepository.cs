@@ -7,10 +7,17 @@ namespace Cratebase.Data.Repositories;
 
 public sealed class TrackRepository(SqliteConnectionFactory connectionFactory) : ITrackRepository
 {
+    public async Task SetContentHashAsync(IReadOnlyCollection<long> ids,string hash,CancellationToken ct=default)
+    {
+        if(hash.Length!=64||!hash.All(Uri.IsHexDigit))throw new ArgumentException("Ungültiger Datei-Hash.");
+        using var connection=connectionFactory.CreateConnection();
+        foreach(var chunk in ids.Chunk(400))await connection.ExecuteAsync(new CommandDefinition("UPDATE track SET content_sha256=@hash WHERE id IN @ids AND content_sha256 IS NOT @hash",new{hash=hash.ToUpperInvariant(),ids=chunk},cancellationToken:ct));
+    }
     public async Task UpdateMetadataAsync(Track track, IReadOnlyCollection<string> fields, CancellationToken ct = default)
     {
         var allowed = new Dictionary<string,(string Column,object? Value)>
         {
+            ["playcount"]=("play_count",track.PlayCount),["duration"]=("duration_ms",track.DurationMs),["bitrate"]=("bitrate_kbps",track.BitrateKbps),
             ["title"]=("title",track.Title),["artist"]=("artist",track.Artist),["album"]=("album",track.Album),["albumartist"]=("album_artist",track.AlbumArtist),
             ["genre"]=("genre_raw",track.GenreRaw),["subgenre"]=("sub_genre",track.SubGenre),["comment"]=("comment",track.Comment),["comment2"]=("comment2",track.Comment2),
             ["color"]=("color_tag",track.ColorTag),["key"]=("musical_key",track.MusicalKey),["bpm"]=("bpm",track.Bpm),["year"]=("year",track.Year),["rating"]=("rating",track.Rating),["tracknumber"]=("track_number",track.TrackNumber)
@@ -29,8 +36,8 @@ public sealed class TrackRepository(SqliteConnectionFactory connectionFactory) :
     }
 
     internal const string SelectColumns = """
-        t.id AS Id, t.club_ready AS ClubReady, t.extended AS Extended, t.intro AS Intro, t.trash AS Trash, t.library_root_id AS LibraryRootId, t.relative_path AS RelativePath,
-        t.file_size AS FileSizeBytes, t.file_mtime AS FileModifiedAtUtc, t.format AS Format,
+        t.id AS Id, t.club_ready AS ClubReady, t.extended AS Extended, t.intro AS Intro, t.trash AS Trash, t.banger AS Banger, t.chill AS Chill, t.ok AS Ok, t.melodic AS Melodic, t.abriss AS Abriss, t.kinky AS Kinky, t.goodvibes AS GoodVibes, t.depressed AS Depressed, t.remixbootleg AS RemixBootleg, t.party AS Party, t.classic AS Classic, t.dark AS Dark, t.uplifting AS Uplifting, t.oldschool AS Oldschool,  t.library_root_id AS LibraryRootId, t.relative_path AS RelativePath,
+        t.content_sha256 AS ContentHash, t.file_size AS FileSizeBytes, t.file_mtime AS FileModifiedAtUtc, t.format AS Format,
         t.duration_ms AS DurationMs, t.bitrate_kbps AS BitrateKbps, t.sample_rate_hz AS SampleRateHz, t.channels AS Channels,
         t.title AS Title, t.artist AS Artist, t.album AS Album, t.album_artist AS AlbumArtist,
         t.track_number AS TrackNumber, t.year AS Year, t.genre_raw AS GenreRaw, t.sub_genre AS SubGenre,
@@ -154,6 +161,7 @@ public sealed class TrackRepository(SqliteConnectionFactory connectionFactory) :
                 @DateAddedUtc, @DateModifiedUtc, NULL
             )
             ON CONFLICT (library_root_id, relative_path) DO UPDATE SET
+                content_sha256 = CASE WHEN track.file_size IS excluded.file_size AND track.file_mtime IS excluded.file_mtime THEN track.content_sha256 ELSE NULL END,
                 file_size = excluded.file_size,
                 file_mtime = excluded.file_mtime,
                 format = excluded.format,

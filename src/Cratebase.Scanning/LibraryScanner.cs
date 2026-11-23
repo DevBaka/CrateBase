@@ -37,6 +37,8 @@ public sealed class LibraryScanner(ITrackRepository trackRepository, ILibraryRoo
             presentPaths.AddRange(knownFingerprints.Keys.Where(p=>!p.StartsWith(prefix,StringComparison.OrdinalIgnoreCase)));
         }
         var scanStartUtc = DateTime.UtcNow;
+        var pending=new List<Track>(200);
+        async Task Flush(){if(pending.Count==0)return;await trackRepository.UpsertBatchAsync(pending,ct);pending.Clear();}
 
         var filesSeen = 0;
         var filesAdded = 0;
@@ -52,18 +54,18 @@ public sealed class LibraryScanner(ITrackRepository trackRepository, ILibraryRoo
             presentPaths.Add(relativePath);
             filesSeen++;
 
-            FileInfo fileInfo;
+            FileInfo fileInfo;DateTime mtimeUtc;
             try
             {
-                fileInfo = new FileInfo(absolutePath);
+                fileInfo = new FileInfo(absolutePath);mtimeUtc=fileInfo.LastWriteTimeUtc;_ = fileInfo.Length;
             }
-            catch (IOException)
+            catch (Exception ex) when(ex is IOException or UnauthorizedAccessException)
             {
                 filesFailed++;
                 continue;
             }
 
-            var mtimeUtc = fileInfo.LastWriteTimeUtc;
+
 
             if (knownFingerprints.TryGetValue(relativePath, out var known)
                 && known.FileSizeBytes == fileInfo.Length
@@ -84,7 +86,7 @@ public sealed class LibraryScanner(ITrackRepository trackRepository, ILibraryRoo
                 }
 
                 var track = BuildTrack(root.Id, relativePath, fileInfo, mtimeUtc, tags);
-                await trackRepository.UpsertAsync(track, ct);
+                pending.Add(track);if(pending.Count>=200)await Flush();
 
                 if (isNew)
                 {
@@ -102,6 +104,7 @@ public sealed class LibraryScanner(ITrackRepository trackRepository, ILibraryRoo
             }
         }
 
+        await Flush();
         await trackRepository.MarkMissingExceptAsync(root.Id, presentPaths, scanStartUtc, ct);
         await libraryRootRepository.UpdateLastScannedAsync(root.Id, scanStartUtc, ct);
 
@@ -122,6 +125,7 @@ public sealed class LibraryScanner(ITrackRepository trackRepository, ILibraryRoo
 
         foreach (var path in Directory.EnumerateFiles(rootPath, "*", options))
         {
+            if(Path.GetRelativePath(rootPath,path).Split(Path.DirectorySeparatorChar).Any(part=>part.StartsWith(".cratebase-",StringComparison.OrdinalIgnoreCase)))continue;
             if (tagReader.CanRead(path))
             {
                 yield return path;

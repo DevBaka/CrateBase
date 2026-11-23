@@ -11,7 +11,7 @@ namespace Cratebase.Data;
 /// </summary>
 internal static class Schema
 {
-    public const int CurrentVersion = 7;
+    public const int CurrentVersion = 10;
 
     /// <summary>
     /// Spalten, die nachträglich zu einer bestehenden `track`-Tabelle dazukamen (Tag-Editor,
@@ -23,10 +23,27 @@ internal static class Schema
     /// </summary>
     public static readonly (string Column, string Ddl)[] TrackColumnMigrations =
     [
+        ("content_sha256", "ALTER TABLE track ADD COLUMN content_sha256 TEXT NULL;"),
         ("club_ready", "ALTER TABLE track ADD COLUMN club_ready INTEGER NOT NULL DEFAULT 0;"),
         ("extended", "ALTER TABLE track ADD COLUMN extended INTEGER NOT NULL DEFAULT 0;"),
         ("intro", "ALTER TABLE track ADD COLUMN intro INTEGER NOT NULL DEFAULT 0;"),
         ("trash", "ALTER TABLE track ADD COLUMN trash INTEGER NOT NULL DEFAULT 0;"),
+        ("banger", "ALTER TABLE track ADD COLUMN banger INTEGER NOT NULL DEFAULT 0;"),
+        ("chill", "ALTER TABLE track ADD COLUMN chill INTEGER NOT NULL DEFAULT 0;"),
+        ("ok", "ALTER TABLE track ADD COLUMN ok INTEGER NOT NULL DEFAULT 0;"),
+        ("melodic", "ALTER TABLE track ADD COLUMN melodic INTEGER NOT NULL DEFAULT 0;"),
+        ("abriss", "ALTER TABLE track ADD COLUMN abriss INTEGER NOT NULL DEFAULT 0;"),
+        ("kinky", "ALTER TABLE track ADD COLUMN kinky INTEGER NOT NULL DEFAULT 0;"),
+        ("goodvibes", "ALTER TABLE track ADD COLUMN goodvibes INTEGER NOT NULL DEFAULT 0;"),
+        ("depressed", "ALTER TABLE track ADD COLUMN depressed INTEGER NOT NULL DEFAULT 0;"),
+        ("remixbootleg", "ALTER TABLE track ADD COLUMN remixbootleg INTEGER NOT NULL DEFAULT 0;"),
+        ("party", "ALTER TABLE track ADD COLUMN party INTEGER NOT NULL DEFAULT 0;"),
+        ("classic", "ALTER TABLE track ADD COLUMN classic INTEGER NOT NULL DEFAULT 0;"),
+        ("dark", "ALTER TABLE track ADD COLUMN dark INTEGER NOT NULL DEFAULT 0;"),
+        ("uplifting", "ALTER TABLE track ADD COLUMN uplifting INTEGER NOT NULL DEFAULT 0;"),
+        ("oldschool", "ALTER TABLE track ADD COLUMN oldschool INTEGER NOT NULL DEFAULT 0;"),
+
+
         ("comment2", "ALTER TABLE track ADD COLUMN comment2 TEXT NULL;"),
         ("sub_genre", "ALTER TABLE track ADD COLUMN sub_genre TEXT NULL;"),
         ("color_tag", "ALTER TABLE track ADD COLUMN color_tag TEXT NULL;"),
@@ -39,6 +56,7 @@ internal static class Schema
     /// werden, den Traktor selbst wiedererkennt.</summary>
     public static readonly (string Column, string Ddl)[] LibraryRootColumnMigrations =
     [
+        ("session_cache", "ALTER TABLE library_root ADD COLUMN session_cache INTEGER NOT NULL DEFAULT 0;"),
         ("traktor_volume", "ALTER TABLE library_root ADD COLUMN traktor_volume TEXT NULL;"),
         ("traktor_dir_prefix", "ALTER TABLE library_root ADD COLUMN traktor_dir_prefix TEXT NULL;"),
     ];
@@ -126,6 +144,12 @@ internal static class Schema
 
         CREATE INDEX IF NOT EXISTS ix_playlist_track_playlist ON playlist_track(playlist_node_id);
         CREATE INDEX IF NOT EXISTS ix_playlist_track_track ON playlist_track(track_id);
+
+        CREATE TABLE IF NOT EXISTS personal_track_tag (
+            track_id INTEGER NOT NULL REFERENCES track(id) ON DELETE CASCADE,
+            field TEXT NOT NULL,
+            PRIMARY KEY(track_id,field)
+        );
 
         CREATE TABLE IF NOT EXISTS cue_point (
             id              INTEGER PRIMARY KEY AUTOINCREMENT,

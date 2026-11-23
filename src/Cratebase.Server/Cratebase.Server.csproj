@@ -1,4 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup><TargetFramework>net8.0</TargetFramework></PropertyGroup>
-  <ItemGroup><FrameworkReference Include="Microsoft.AspNetCore.App" /><ProjectReference Include="../Cratebase.Core/Cratebase.Core.csproj" /></ItemGroup>
+  <ItemGroup><ProjectReference Include="../Cratebase.Scanning/Cratebase.Scanning.csproj" /></ItemGroup>
+  <ItemGroup><ProjectReference Include="../Cratebase.Tagging/Cratebase.Tagging.csproj" /><ProjectReference Include="../Cratebase.Analysis/Cratebase.Analysis.csproj" /><FrameworkReference Include="Microsoft.AspNetCore.App" /><PackageReference Include="SIPSorcery" Version="10.0.17" /><ProjectReference Include="../Cratebase.Core/Cratebase.Core.csproj" /><ProjectReference Include="../Cratebase.Import/Cratebase.Import.csproj" /><PackageReference Include="Microsoft.Data.Sqlite" Version="10.0.11" /></ItemGroup>
+  <ItemGroup><Content Include="../../docs/third-party/SIPSorcery-LICENSE.md" Link="ThirdParty/SIPSorcery-LICENSE.md" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" /></ItemGroup>
+  <ItemGroup><EmbeddedResource Include="Web/*" /></ItemGroup>
 </Project>

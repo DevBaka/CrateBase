@@ -14,20 +14,28 @@ public sealed partial class WorkspacePlayer : ObservableObject, IDisposable
     private readonly IWaveformCache _cache;
     private readonly ITrackWaveformSource _stripes;
     private readonly ITrackRepository? _tracks;
+    public event Action<Track>? TrackStarted;
+    public void StopAutoShuffle(){_continuation=null;OnPropertyChanged(nameof(CanNext));}
+    private Func<CancellationToken,Task<Track?>>? _continuation;private readonly SemaphoreSlim _continuationGate=new(1,1);
+    public async Task StartAutoShuffleAsync(Track first,Func<CancellationToken,Task<Track?>> continuation){await PlayAsync(first,[first]);_continuation=continuation;OnPropertyChanged(nameof(CanNext));}
+    public bool ShuffleEnabled {get;set;}
+    private readonly HashSet<long> _shufflePlayed=new();
+    public void SetContinuation(Func<CancellationToken,Task<Track?>> continuation){_continuation=continuation;OnPropertyChanged(nameof(CanNext));}
     private IReadOnlyList<Track> _queue = [];
     private int _queueIndex=-1;
     public IReadOnlyList<Track> Queue=>_queue;
     public int QueueIndex=>_queueIndex;
     public void SeekToMilliseconds(long value)
     {
+        if(FollowingRoom){RoomAction("seek",value);return;}
         var max=CurrentTrack?.DurationMs>0?CurrentTrack.DurationMs:Math.Max(0,Duration*1000);
         var position=Math.Clamp((double)value,0,max);_audio.Seek(TimeSpan.FromMilliseconds(position));Position=position/1000;
     }
     private CancellationTokenSource? _waveformRequest;
     public Track? CurrentTrack { get; private set; }
     [ObservableProperty] public partial PlaybackState PlaybackStatus { get; set; }
-    public bool CanNext => _queueIndex>=0&&_queueIndex<_queue.Count-1;
-    public bool CanPrevious => _queueIndex>0;
+    public bool CanNext => _continuation!=null||FollowingRoom||_queueIndex>=0&&_queueIndex<_queue.Count-1;
+    public bool CanPrevious => FollowingRoom||_queueIndex>0;
     public Action<string>? ReportError { get; set; }
     public event Action<Track>? AvailabilityChanged;
     [ObservableProperty] public partial string Title { get; set; } = "Track zum Vorhören doppelklicken";
@@ -48,13 +56,15 @@ public sealed partial class WorkspacePlayer : ObservableObject, IDisposable
         audio.PositionChanged += PositionChanged; audio.PlaybackEnded += PlaybackEnded;
     }
     private void PositionChanged(object? sender,EventArgs e) => Dispatcher.UIThread.Post(() => { PlaybackStatus=_audio.State; Position=_audio.Position.TotalSeconds; Duration=_audio.Duration.TotalSeconds; OnPropertyChanged(nameof(Time)); OnPropertyChanged(nameof(Progress)); });
-    private void PlaybackEnded(object? sender,EventArgs e) => Dispatcher.UIThread.Post(() => {PlaybackStatus=_audio.State;NextCommand.Execute(null);});
+    private void PlaybackEnded(object? sender,EventArgs e) => Dispatcher.UIThread.Post(() => {PlaybackStatus=_audio.State;if(!FollowingRoom)NextCommand.Execute(null);});
     partial void OnVolumeChanged(double value) => _audio.Volume=(float)(value/100);
-    public Task PlayAsync(Track track,IReadOnlyList<Track> queue)
+    public async Task PlayAsync(Track track,IReadOnlyList<Track> queue)
     {
+        if(roomControl!=null){await roomControl("leave",null);roomControl=null;roomPath=null;}
+        _continuation=null;_shufflePlayed.Clear();
         var snapshot=queue.ToArray();var index=Array.FindIndex(snapshot,t=>t.Id==track.Id);
         if(index<0) {snapshot=[track,..snapshot];index=0;}
-        return PlayQueueAsync(snapshot,index,1);
+        await PlayQueueAsync(snapshot,index,1);
     }
     private async Task SetAvailabilityAsync(Track track,bool reachable,CancellationToken ct)
     {
@@ -66,7 +76,7 @@ public sealed partial class WorkspacePlayer : ObservableObject, IDisposable
         track.MissingSinceUtc=missing;
         AvailabilityChanged?.Invoke(track);
     }
-    private async Task PlayQueueAsync(Track[] queue,int start,int direction)
+    private async Task PlayQueueAsync(Track[] queue,int start,int direction,Track? previous=null)
     {
         _waveformRequest?.Cancel();
         using var request=new CancellationTokenSource(); _waveformRequest=request;
@@ -79,7 +89,7 @@ public sealed partial class WorkspacePlayer : ObservableObject, IDisposable
             for(var index=start;index>=0&&index<queue.Length;index+=direction)
             {
                 request.Token.ThrowIfCancellationRequested();
-                var candidate=queue[index];_queueIndex=index;
+                var candidate=queue[index];_queueIndex=index;if(PlaybackIdentity.Same(previous,candidate))continue;
                 OnPropertyChanged(nameof(CanNext));OnPropertyChanged(nameof(CanPrevious));
                 try
                 {
@@ -107,38 +117,10 @@ public sealed partial class WorkspacePlayer : ObservableObject, IDisposable
                 return;
             }
             request.Token.ThrowIfCancellationRequested();
-            CurrentTrack=track; Title=track.DisplayTitle; Artist=track.DisplayArtist; Waveform=null;
+            _shufflePlayed.Add(track.Id);CurrentTrack=track; Title=track.DisplayTitle; Artist=track.DisplayArtist; Waveform=null;TrackStarted?.Invoke(track);
             PlaybackStatus=_audio.State;
             OnPropertyChanged(nameof(CurrentTrack)); OnPropertyChanged(nameof(CanNext)); OnPropertyChanged(nameof(CanPrevious));
-            IsWaveformLoading=true; WaveformStatus="Traktor-STRIPE wird gesucht …";
-            WaveformData? waveform=null;
-            try { waveform=await _stripes.TryLoadAsync(track,request.Token); }
-            catch(IOException) { } catch(UnauthorizedAccessException) { } catch(System.Xml.XmlException) { }
-            request.Token.ThrowIfCancellationRequested();
-            var info=new FileInfo(path!);
-            var fingerprint=new Track { Id=track.Id,LibraryRootId=track.LibraryRootId,RelativePath=track.RelativePath,FileSizeBytes=info.Length,FileModifiedAtUtc=info.LastWriteTimeUtc };
-            if(waveform?.HasData!=true)
-            {
-                waveform=await _cache.TryLoadAsync(fingerprint,request.Token);
-                if(waveform?.HasData==true) WaveformStatus="RGB-Waveform · Cratebase-Cache";
-                else
-                {
-                    WaveformStatus="RGB-Waveform wird generiert …";
-                    waveform=await _generator.GenerateAsync(path!,request.Token);
-                    request.Token.ThrowIfCancellationRequested();
-                    if(waveform?.HasData==true)
-                    {
-                        Waveform=waveform; WaveformStatus="RGB-Waveform · Cratebase";
-                        try { await _cache.SaveAsync(fingerprint,waveform,request.Token); }
-                        catch(IOException ex) { ReportError?.Invoke("Waveform sichtbar, Cache konnte nicht gespeichert werden: "+ex.Message); }
-                        catch(UnauthorizedAccessException ex) { ReportError?.Invoke("Waveform sichtbar, Cache konnte nicht gespeichert werden: "+ex.Message); }
-                    }
-                }
-            }
-            else WaveformStatus="Traktor-STRIPE · schreibgeschützt geladen";
-            request.Token.ThrowIfCancellationRequested();
-            Waveform=waveform;
-            if(waveform?.HasData!=true) WaveformStatus="Keine Waveform verfügbar";
+            await LoadTrackWaveformAsync(track,path!,request.Token);
         }
         catch(OperationCanceledException) { }
         catch(Exception ex)
@@ -147,17 +129,57 @@ public sealed partial class WorkspacePlayer : ObservableObject, IDisposable
         }
         finally { if(ReferenceEquals(_waveformRequest,request)) { IsWaveformLoading=false; _waveformRequest=null; } }
     }
+
+    private async Task LoadTrackWaveformAsync(Track track,string path,CancellationToken ct)
+    {
+            IsWaveformLoading=true; WaveformStatus="Traktor-STRIPE wird gesucht …";
+            WaveformData? waveform=null;
+            try { waveform=await _stripes.TryLoadAsync(track,ct); }
+            catch(IOException) { } catch(UnauthorizedAccessException) { } catch(System.Xml.XmlException) { }
+            ct.ThrowIfCancellationRequested();
+            var info=new FileInfo(path!);
+            var fingerprint=new Track { Id=track.Id,LibraryRootId=track.LibraryRootId,RelativePath=track.RelativePath,FileSizeBytes=info.Length,FileModifiedAtUtc=info.LastWriteTimeUtc };
+            if(waveform?.HasData!=true)
+            {
+                waveform=await _cache.TryLoadAsync(fingerprint,ct);
+                if(waveform?.HasData==true) WaveformStatus="RGB-Waveform · Cratebase-Cache";
+                else
+                {
+                    WaveformStatus="RGB-Waveform wird generiert …";
+                    waveform=await _generator.GenerateAsync(path!,ct);
+                    ct.ThrowIfCancellationRequested();
+                    if(waveform?.HasData==true)
+                    {
+                        Waveform=waveform; WaveformStatus="RGB-Waveform · Cratebase";
+                        try { await _cache.SaveAsync(fingerprint,waveform,ct); }
+                        catch(IOException ex) { ReportError?.Invoke("Waveform sichtbar, Cache konnte nicht gespeichert werden: "+ex.Message); }
+                        catch(UnauthorizedAccessException ex) { ReportError?.Invoke("Waveform sichtbar, Cache konnte nicht gespeichert werden: "+ex.Message); }
+                    }
+                }
+            }
+            else WaveformStatus="Traktor-STRIPE · schreibgeschützt geladen";
+            ct.ThrowIfCancellationRequested();
+            Waveform=waveform;
+            if(waveform?.HasData!=true) WaveformStatus="Keine Waveform verfügbar";
+    }
     [RelayCommand] private void Toggle() { if(_audio.State==PlaybackState.Playing) Pause(); else Play(); }
-    [RelayCommand] private void Play() { if(CurrentTrack!=null) _audio.Play(); PlaybackStatus=_audio.State; }
-    [RelayCommand] private void Pause() { _audio.Pause(); PlaybackStatus=_audio.State; }
-    [RelayCommand] private void Stop() { _waveformRequest?.Cancel();_audio.Stop(); PlaybackStatus=_audio.State; }
+    [RelayCommand] private void Play() { if(FollowingRoom){RoomAction("resume");return;} if(CurrentTrack!=null) _audio.Play(); PlaybackStatus=_audio.State; }
+    [RelayCommand] private void Pause() { if(FollowingRoom){RoomAction("pause");return;} _audio.Pause(); PlaybackStatus=_audio.State; }
+    [RelayCommand] private void Stop() { if(FollowingRoom)RoomAction("pause"); _waveformRequest?.Cancel();_audio.Stop(); PlaybackStatus=_audio.State; }
     [RelayCommand(AllowConcurrentExecutions=true)] private async Task NextAsync() => await StepAsync(1);
     [RelayCommand(AllowConcurrentExecutions=true)] private async Task PreviousAsync() => await StepAsync(-1);
     private async Task StepAsync(int step)
     {
+        if(FollowingRoom){RoomAction(step>0?"next":"previous");return;}
         var index=_queueIndex+step;
-        if(index>=0 && index<_queue.Count) await PlayQueueAsync(_queue.ToArray(),index,step);
+        if(step>0&&ShuffleEnabled){var choices=Enumerable.Range(0,_queue.Count).Where(i=>!_shufflePlayed.Contains(_queue[i].Id)&&!PlaybackIdentity.Same(CurrentTrack,_queue[i])).ToArray();index=choices.Length>0?choices[Random.Shared.Next(choices.Length)]:_queue.Count;}
+        else while(index>=0&&index<_queue.Count&&PlaybackIdentity.Same(CurrentTrack,_queue[index])){_shufflePlayed.Add(_queue[index].Id);index+=step;}
+        if(index>=0 && index<_queue.Count) await PlayQueueAsync(_queue.ToArray(),index,step,CurrentTrack);
+        else if(step>0&&_continuation!=null)
+        {
+            await _continuationGate.WaitAsync();try{if(_continuation==null)return;Track? next;do{next=await _continuation(CancellationToken.None);}while(next!=null&&(PlaybackIdentity.Same(CurrentTrack,next)||ShuffleEnabled&&_shufflePlayed.Contains(next.Id)));if(next==null){_continuation=null;OnPropertyChanged(nameof(CanNext));ReportError?.Invoke("Keine weiteren unterschiedlichen Tracks in dieser Quelle.");return;}await PlayQueueAsync([.._queue,next],_queue.Count,1,CurrentTrack);}finally{_continuationGate.Release();}
+        }
     }
-    [RelayCommand] private void Seek(double fraction) => _audio.Seek(TimeSpan.FromSeconds(Math.Clamp(fraction,0,1)*Duration));
+    [RelayCommand] private void Seek(double fraction) {if(FollowingRoom){RoomAction("seek",Math.Clamp(fraction,0,1)*Duration*1000);return;}_audio.Seek(TimeSpan.FromSeconds(Math.Clamp(fraction,0,1)*Duration));}
     public void Dispose() { _waveformRequest?.Cancel(); _audio.PositionChanged-=PositionChanged; _audio.PlaybackEnded-=PlaybackEnded; }
 }

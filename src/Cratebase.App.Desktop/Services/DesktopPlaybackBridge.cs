@@ -7,6 +7,8 @@ namespace Cratebase.App.Desktop.Services;
 
 public sealed class DesktopPlaybackBridge(WorkspacePlayer player):IRemotePlayback
 {
+    public async Task FollowRoomAsync(Track? track,string? playbackPath,double positionMs,bool playing,Func<RemotePlaybackCommand,CancellationToken,Task>? control,CancellationToken ct)
+    {ct.ThrowIfCancellationRequested();await Dispatcher.UIThread.InvokeAsync(()=>player.FollowRoom(track,playbackPath,positionMs,playing,control==null?null:(action,position)=>control(new(action,position==null?null:(long)position),ct)));}
     private readonly SemaphoreSlim _gate=new(1,1);
     public async Task<RemotePlaybackState> ReadAsync(CancellationToken ct)
     {

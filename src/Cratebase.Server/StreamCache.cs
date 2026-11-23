@@ -1,12 +1,14 @@
 using System.Diagnostics;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json;
 
 namespace Cratebase.Server;
 
-/// <summary>Only compressed derivatives, under Cratebase's own cache. No source writes or original fallback.</summary>
+/// <summary>Compressed derivatives in the private cache; MP3 sources within the bitrate profile pass through unchanged.</summary>
 public sealed class StreamCache(string directory)
 {
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string,long> sourceRates=new();
     private readonly SemaphoreSlim _encoder = new(1, 1);
     public static readonly int[] Bitrates = [96, 160, 256, 320];
 
@@ -15,6 +17,29 @@ public sealed class StreamCache(string directory)
         if (!Bitrates.Contains(bitrate)) throw new ArgumentException("Qualität muss 96, 160, 256 oder 320 kbit/s sein.");
         var info = new FileInfo(source);
         if (!info.Exists) throw new FileNotFoundException("Datei nicht erreichbar.");
+        // Avoid a second lossy encode for MP3 sources already within the requested profile.
+        if(Path.GetExtension(source).Equals(".mp3",StringComparison.OrdinalIgnoreCase))
+        {
+            var probe=Path.Combine(Path.GetDirectoryName(settings.FfmpegPath)??"",OperatingSystem.IsWindows()?"ffprobe.exe":"ffprobe");
+            if(!File.Exists(probe))probe="ffprobe";
+            var identity=$"{info.FullName}|{info.Length}|{info.LastWriteTimeUtc.Ticks}";
+            if(sourceRates.TryGetValue(identity,out var known)){if(known>0&&known<=bitrate*1000L)return source;}
+            else try
+            {
+                using var timeout=CancellationTokenSource.CreateLinkedTokenSource(ct);timeout.CancelAfter(TimeSpan.FromSeconds(10));
+                var psi=new ProcessStartInfo(probe){UseShellExecute=false,CreateNoWindow=true,RedirectStandardOutput=true,RedirectStandardError=true};
+                foreach(var arg in new[]{"-v","error","-show_entries","format=bit_rate","-of","json",source})psi.ArgumentList.Add(arg);
+                using var process=Process.Start(psi)??throw new IOException("Audioformat konnte nicht geprüft werden.");
+                using var cancel=timeout.Token.Register(()=>{try{if(!process.HasExited)process.Kill(true);}catch(InvalidOperationException){}});
+                var output=process.StandardOutput.ReadToEndAsync(timeout.Token);var error=process.StandardError.ReadToEndAsync(timeout.Token);
+                await process.WaitForExitAsync(timeout.Token);await error;using var data=JsonDocument.Parse(await output);
+                if(process.ExitCode==0&&data.RootElement.TryGetProperty("format",out var format)&&format.TryGetProperty("bit_rate",out var value)&&long.TryParse(value.GetString(),out var rate))
+                {if(sourceRates.Count>4096)sourceRates.Clear();sourceRates[identity]=rate;if(rate>0&&rate<=bitrate*1000L)return source;}
+            }
+            catch(OperationCanceledException) when(!ct.IsCancellationRequested){}
+            catch(Exception ex) when(ex is IOException or System.ComponentModel.Win32Exception or JsonException or InvalidOperationException){}
+
+        }
         // A single encoder also makes cleanup/publishing deterministic. Range readers share files for deletion.
         await _encoder.WaitAsync(ct);
         try

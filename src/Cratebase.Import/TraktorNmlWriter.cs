@@ -18,7 +18,10 @@ public sealed class TraktorNmlWriter(
     ILibraryRootRepository libraryRootRepository,
     IPlaylistRepository playlistRepository) : INmlExporter
 {
-    public async Task<NmlExportSummary> ExportAsync(string outputPath, CancellationToken ct = default)
+    public Task<NmlExportSummary> ExportAsync(string outputPath, CancellationToken ct = default)=>ExportCoreAsync(outputPath,null,ct);
+    /// <summary>Exports only the explicitly downloaded local collection, using its real local paths.</summary>
+    public Task<NmlExportSummary> ExportCollectionAsync(string outputPath,long collectionRoot,CancellationToken ct=default)=>ExportCoreAsync(outputPath,collectionRoot,ct);
+    private async Task<NmlExportSummary> ExportCoreAsync(string outputPath,long? collectionRoot,CancellationToken ct)
     {
         var roots = (await libraryRootRepository.GetAllAsync(ct)).ToDictionary(r => r.Id);
         var allNodes = await playlistRepository.GetAllNodesAsync(ct);
@@ -46,7 +49,7 @@ public sealed class TraktorNmlWriter(
 
                     if (!exportTracksById.TryGetValue(track.Id, out var exportTrack))
                     {
-                        exportTrack = TryBuildExportTrack(track, roots);
+                        exportTrack = TryBuildExportTrack(track, roots,collectionRoot!=null);
                         if (exportTrack is null)
                         {
                             skippedTrackIds.Add(track.Id);
@@ -76,7 +79,9 @@ public sealed class TraktorNmlWriter(
         }
 
         var rootChildren = new List<ExportPlaylistNode>();
-        if (childrenByParent.TryGetValue(-1L, out var topLevelNodes))
+        if(collectionRoot is {} rootId)
+        {var node=allNodes.FirstOrDefault(n=>n.Id==rootId)??throw new KeyNotFoundException("Collection fehlt.");rootChildren.Add(await BuildNodeAsync(node));}
+        else if (childrenByParent.TryGetValue(-1L, out var topLevelNodes))
         {
             foreach (var node in topLevelNodes)
             {
@@ -85,7 +90,8 @@ public sealed class TraktorNmlWriter(
             }
         }
 
-        WriteNml(outputPath, exportTracksById.Values, rootChildren);
+        var temporary=outputPath+"."+Guid.NewGuid().ToString("N")+".partial";
+        try{WriteNml(temporary, exportTracksById.Values, rootChildren);ct.ThrowIfCancellationRequested();File.Move(temporary,outputPath,true);}finally{if(File.Exists(temporary))File.Delete(temporary);}
 
         return new NmlExportSummary(playlistsExported, exportTracksById.Count, skippedTrackIds.Count);
     }
@@ -94,8 +100,15 @@ public sealed class TraktorNmlWriter(
     /// Traktor-Import abgeglichen wurde (s. LibraryRoot.TraktorVolume-Doku) - lieber den Track
     /// (und jede Playlist-Zeile, die auf ihn zeigt) auslassen, als einen Pfad zu raten, den
     /// Traktor beim Reimport nicht wiedererkennen würde.</summary>
-    private static ExportTrack? TryBuildExportTrack(Track track, IReadOnlyDictionary<long, LibraryRoot> roots)
+    private static ExportTrack? TryBuildExportTrack(Track track, IReadOnlyDictionary<long, LibraryRoot> roots,bool localPaths=false)
     {
+        if(localPaths&&roots.TryGetValue(track.LibraryRootId,out var localRoot))
+        {
+            var absolute=Path.GetFullPath(Path.Combine(localRoot.Path,track.RelativePath));if(!File.Exists(absolute))return null;
+            var volume=Path.GetPathRoot(absolute)!;var parts=absolute[volume.Length..].Split([Path.DirectorySeparatorChar,Path.AltDirectorySeparatorChar],StringSplitOptions.RemoveEmptyEntries);
+            var location=new TraktorPath(OperatingSystem.IsWindows()?volume.TrimEnd('\\','/'):"/",parts[..^1],parts[^1]);
+            return new(track.Title,track.Artist,track.Album,track.GenreRaw,track.Comment,track.MusicalKey,track.Bpm,location,track.Rating);
+        }
         if (!roots.TryGetValue(track.LibraryRootId, out var root) || string.IsNullOrEmpty(root.TraktorVolume))
         {
             return null;
@@ -115,7 +128,7 @@ public sealed class TraktorNmlWriter(
         var fileName = relativeSegments[^1];
         var path = new TraktorPath(root.TraktorVolume, dirSegments, fileName);
 
-        return new ExportTrack(track.Title, track.Artist, track.Album, track.GenreRaw, track.Comment, track.MusicalKey, track.Bpm, path);
+        return new ExportTrack(track.Title, track.Artist, track.Album, track.GenreRaw, track.Comment, track.MusicalKey, track.Bpm, path,track.Rating);
     }
 
     private static void WriteNml(string outputPath, IEnumerable<ExportTrack> tracks, IReadOnlyList<ExportPlaylistNode> rootChildren)
@@ -187,9 +200,10 @@ public sealed class TraktorNmlWriter(
             writer.WriteEndElement();
         }
 
-        if (!string.IsNullOrEmpty(track.Genre) || !string.IsNullOrEmpty(track.Comment) || !string.IsNullOrEmpty(track.MusicalKey))
+        if (!string.IsNullOrEmpty(track.Genre) || !string.IsNullOrEmpty(track.Comment) || !string.IsNullOrEmpty(track.MusicalKey)||track.Rating>0)
         {
             writer.WriteStartElement("INFO");
+            writer.WriteAttributeString("RANKING",(Math.Clamp(track.Rating,0,5)*51).ToString(CultureInfo.InvariantCulture));
             if (!string.IsNullOrEmpty(track.Genre))
             {
                 writer.WriteAttributeString("GENRE", track.Genre);
@@ -257,7 +271,7 @@ public sealed class TraktorNmlWriter(
         writer.WriteEndElement(); // SUBNODES
     }
 
-    private sealed record ExportTrack(string? Title, string? Artist, string? Album, string? Genre, string? Comment, string? MusicalKey, double? Bpm, TraktorPath Path);
+    private sealed record ExportTrack(string? Title, string? Artist, string? Album, string? Genre, string? Comment, string? MusicalKey, double? Bpm, TraktorPath Path,int Rating=0);
 
     private sealed record ExportPlaylistNode(string Name, bool IsPlaylist, List<ExportTrack> Tracks, List<ExportPlaylistNode> Children);
 }

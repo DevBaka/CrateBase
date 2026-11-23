@@ -4,7 +4,7 @@ android {
     namespace 'de.cratebase.mobile'
     compileSdk 35
     buildToolsVersion '36.0.0'
-    defaultConfig { applicationId 'de.cratebase.mobile'; minSdk 26; targetSdk 35; versionCode 7; versionName '0.1.6'; testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner' }
+    defaultConfig { applicationId 'de.cratebase.mobile'; minSdk 26; targetSdk 35; versionCode 9; versionName '0.2.0'; testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner' }
     compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }
     buildTypes { release { minifyEnabled false } }
     lint { abortOnError true }

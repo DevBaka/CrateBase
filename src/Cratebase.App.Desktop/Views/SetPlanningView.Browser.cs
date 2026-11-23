@@ -66,6 +66,7 @@ public sealed partial class SetPlanningView
         var footer=new StackPanel {Spacing=4};var summary=new TextBlock {FontSize=10,TextWrapping=TextWrapping.Wrap};summary.Bind(TextBlock.TextProperty,new Binding(nameof(pane.Summary)){Source=pane});footer.Children.Add(summary);
         footer.Children.Add(Work("Weitere Tracks laden",()=>pane.ReloadAsync(false)));
         footer.Children.Add(Work("Auswahl anhängen",AppendSelectionAsync));
+        footer.Children.Add(Work("Quelle als Set analysieren",AnalyzeBrowserSourceAsync));
         footer.Children.Add(new TextBlock {Text="Mehrfachauswahl → ins Set ziehen. Doppelklick hängt an. Im Set per Drag & Drop umsortieren.",FontSize=10,TextWrapping=TextWrapping.Wrap,Foreground=Brushes.LightGray});Grid.SetRow(footer,6);panel.Children.Add(footer);
         return panel;
     }

@@ -3,7 +3,7 @@ using Microsoft.Data.Sqlite;
 
 namespace Cratebase.Data;
 
-/// <summary>PRAGMA data_version must be read on the same connection to observe external commits.</summary>
+/// <summary>Persistent, trigger-backed change counter shared by all connections and restarts.</summary>
 public sealed class LibraryRevision : ILibraryRevision
 {
     private readonly SqliteConnection _connection;
@@ -12,7 +12,7 @@ public sealed class LibraryRevision : ILibraryRevision
     public async Task<long> ReadAsync(CancellationToken ct=default)
     {
         await _gate.WaitAsync(ct);
-        try { using var command=_connection.CreateCommand();command.CommandText="PRAGMA data_version";return Convert.ToInt64(await command.ExecuteScalarAsync(ct)); }
+        try { using var command=_connection.CreateCommand();command.CommandText="SELECT version FROM library_revision WHERE id=1";return Convert.ToInt64(await command.ExecuteScalarAsync(ct)); }
         finally {_gate.Release();}
     }
     public void Dispose()=>_connection.Dispose();

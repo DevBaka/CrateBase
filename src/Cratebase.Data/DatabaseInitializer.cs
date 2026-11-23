@@ -21,6 +21,38 @@ public static class DatabaseInitializer
 
         ApplyColumnMigrations(connection, transaction, "track", Schema.TrackColumnMigrations);
         ApplyColumnMigrations(connection, transaction, "library_root", Schema.LibraryRootColumnMigrations);
+        using(var hashes=connection.CreateCommand())
+        {
+            hashes.Transaction=transaction;
+            hashes.CommandText="CREATE INDEX IF NOT EXISTS ix_track_content_sha256 ON track(content_sha256,club_ready,id);";hashes.ExecuteNonQuery();
+            hashes.CommandText="UPDATE track SET content_sha256=upper(h.value) FROM json_each((SELECT json FROM workspace_state WHERE key='collaboration-v1'),'$.FileHashes') h WHERE track.id=CAST(h.key AS INTEGER) AND track.content_sha256 IS NULL AND length(h.value)=64 AND NOT EXISTS(SELECT 1 FROM workspace_state WHERE key='content-hashes-migrated-v1');";hashes.ExecuteNonQuery();
+            hashes.CommandText="INSERT OR IGNORE INTO workspace_state(key,json) VALUES('content-hashes-migrated-v1','true');";hashes.ExecuteNonQuery();
+        }
+        using(var personal=connection.CreateCommand())
+        {
+            personal.Transaction=transaction;
+            foreach(var field in Cratebase.Core.Models.TrackMetadata.Fields.Where(f=>f.Kind==Cratebase.Core.Models.MetadataKind.Boolean))
+            {
+                var column=field.Key=="club"?"club_ready":field.Key;
+                personal.CommandText=$"INSERT OR IGNORE INTO personal_track_tag(track_id,field) SELECT id,@field FROM track WHERE {column}=1 AND id NOT IN(SELECT CAST(value AS INTEGER) FROM json_each(COALESCE((SELECT json FROM workspace_state WHERE key='collaboration-v1'),'{{}}'),'$.SharedFiles')) AND id NOT IN(SELECT CAST(value AS INTEGER) FROM json_each(COALESCE((SELECT json FROM workspace_state WHERE key='collaboration-v1'),'{{}}'),'$.ImportedTracks')) AND NOT EXISTS(SELECT 1 FROM workspace_state WHERE key='personal-tags-seeded-v1');";
+                personal.Parameters.Clear();personal.Parameters.AddWithValue("@field",field.Key);personal.ExecuteNonQuery();
+            }
+            personal.Parameters.Clear();personal.CommandText="INSERT OR IGNORE INTO workspace_state(key,json) VALUES('personal-tags-seeded-v1','true');";personal.ExecuteNonQuery();
+        }
+        using(var revision=connection.CreateCommand())
+        {
+            revision.Transaction=transaction;
+            revision.CommandText="CREATE TABLE IF NOT EXISTS library_revision(id INTEGER PRIMARY KEY CHECK(id=1),version INTEGER NOT NULL); INSERT OR IGNORE INTO library_revision(id,version) VALUES(1,1);";
+            revision.ExecuteNonQuery();
+            revision.CommandText="CREATE TABLE IF NOT EXISTS shared_operation(grant_id TEXT NOT NULL,operation_id TEXT NOT NULL,root_id INTEGER NOT NULL,payload_hash TEXT NOT NULL,node_id INTEGER NOT NULL,created TEXT NOT NULL,PRIMARY KEY(grant_id,operation_id));";revision.ExecuteNonQuery();
+            foreach(var table in new[]{"track","playlist_node","playlist_track","library_root","workspace_state","personal_track_tag"})
+                foreach(var action in new[]{"INSERT","UPDATE","DELETE"})
+                {
+                    var when=table=="workspace_state"?$" WHEN {(action=="DELETE"?"OLD":"NEW")}.key<>'collaboration-v1'":"";
+                    revision.CommandText=$"CREATE TRIGGER IF NOT EXISTS revision_{table}_{action} AFTER {action} ON {table}{when} BEGIN UPDATE library_revision SET version=version+1 WHERE id=1; END;";
+                    revision.ExecuteNonQuery();
+                }
+        }
 
         // schema_version wird gepflegt (insert-or-update), primär informativ - die eigentliche
         // Idempotenz läuft über "IF NOT EXISTS" (Tabellen) bzw. PRAGMA table_info (Spalten), nicht

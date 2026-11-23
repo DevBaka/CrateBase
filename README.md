@@ -3,6 +3,9 @@
 Gespeicherte Traktor-Histories ansehen und zu Sets zusammenführen:
 [Session-Histories](docs/Session-Histories.md).
 
+Weitere Collections und private Freigaben für Freunde mit Streaming und Playlist-Rechten:
+[Collections & Collab](docs/Collab-Collections.md).
+
 Neu: eigenständiger [Beatport-Crates-Prototyp in C#/Avalonia](docs/Beatport-Crates.md) mit wiederverwendbarem Kern, Demo, Benutzername-/Passwort-Login, Playlist-Abgleich und Duplikatprüfung. Start: `start-beatport.bat`. Der Live-Zugriff ist noch nicht mit einem echten Konto verifiziert.
 
 Android-Prototyp und eingebauter Streaming-Server: [Einrichtung, APK-Build und Funktionen](docs/Android-und-Server.md).
@@ -114,6 +117,24 @@ Alles muss für ~100.000 Tracks performant sein:
 | 5 | Cloud/Mobile/Web |
 
 Details, Datenmodell, Modulaufteilung und offene Fragen: siehe [ARCHITECTURE.md](ARCHITECTURE.md).
+
+## Private Collab-Verbindungen
+
+Collections lassen sich mit getrennten Rechten für Browsen, Streaming, Übernahme
+und Playlist-Bearbeitung teilen. Metadaten und vorgemerkte Änderungen bleiben offline
+verfügbar. Für Teilnehmer ohne Portfreigabe gibt es optional `start-collab-relay.bat`;
+HTTPS-Einrichtung und Konfliktbedienung: [Collections & Collab](docs/Collab-Collections.md).
+Einladungslinks verbinden per öffentlicher PeerJS-Vermittlung und WebRTC direkt,
+ohne VPN, Domain oder eigenen VPS. Bei restriktiven Netzen ist optional TURN oder
+VPN nötig; standardmäßig ist kein Audio-Relay hinterlegt. Neue
+Einladungen verschlüsseln Collab-Daten zusätzlich Ende zu Ende. Gemeinsame Hörräume,
+persönliche/teilnehmerbezogene Tag-Ansichten, Reviews und ein freigegebener
+Aktivitätsfeed sind im Collab-Dialog verfügbar. Normale Libraries werden nur zum
+Lesen/Kopieren verbunden. In einer gemeinsamen Collection markierte Songs werden
+automatisch in die gewählten Ordner beider PCs kopiert und nach Genre sortiert;
+die übrige Musiksammlung wird nicht automatisch heruntergeladen.
+Musikordner/Unterordner, Traktor Collection und Cratebase Club Collection werden
+getrennt mit eigenen Rechten für Ansehen, Streamen und Kopieren ausgewählt.
 
 ## Referenz-Musiksammlung
 

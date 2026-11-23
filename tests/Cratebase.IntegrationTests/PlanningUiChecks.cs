@@ -35,7 +35,7 @@ internal static class PlanningUiChecks
         Click("Vorschau stoppen");Check(typeof(SetPlanningView).GetField("_preview",BindingFlags.Instance|BindingFlags.NonPublic)!.GetValue(view)==null,"Real LibVLC deck stops and releases its audio");host.Close();
         void Click(string label){view.GetLogicalDescendants().OfType<Button>().Single(b=>b.Content as string==label).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));Until(()=>!view.Busy);}
     }
-    public static void Run()
+    public static void Run(bool phraseAudio=false)
     {
         AppBuilder.Configure<Cratebase.App.Desktop.App>().UseHeadless(new(){UseHeadlessDrawing=false}).UseSkia().SetupWithoutStarting();
         var directory=Path.Combine(Path.GetTempPath(),"Cratebase-planning-ui-"+Guid.NewGuid().ToString("N"));Directory.CreateDirectory(directory);
@@ -47,10 +47,17 @@ internal static class PlanningUiChecks
             var root=roots.AddOrGetAsync(directory,"Fixture").GetAwaiter().GetResult();
             var selection=new[]{new Track {Title="A",RelativePath="a.wav",LibraryRootId=root.Id,DurationMs=180000,Bpm=128,MusicalKey="8A",GenreRaw="Techno"},new Track {Title="B",RelativePath="b.wav",LibraryRootId=root.Id,DurationMs=180000,Bpm=130,MusicalKey="9A",GenreRaw="Techno"}};
             foreach(var track in selection)track.Id=tracks.UpsertAsync(track).GetAwaiter().GetResult();
-            foreach(var track in selection)File.WriteAllBytes(Path.Combine(directory,track.RelativePath),[1,2,3,4]);
+            foreach(var track in selection)
+            {
+                var file=Path.Combine(directory,track.RelativePath);
+                if(!phraseAudio){File.WriteAllBytes(file,[1,2,3,4]);continue;}
+                var processInfo=new System.Diagnostics.ProcessStartInfo(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"Cratebase","tools","ffmpeg.exe")){UseShellExecute=false,CreateNoWindow=true};
+                foreach(var arg in new[]{"-v","error","-f","lavfi","-i","sine=frequency=80:duration=180:sample_rate=11025",file})processInfo.ArgumentList.Add(arg);
+                using var process=System.Diagnostics.Process.Start(processInfo)!;process.WaitForExit();if(process.ExitCode!=0)throw new Exception("Phrase UI fixture failed");
+            }
             cues.ReplaceForTrackAsync(selection[0].Id,"imported:traktor",[new(){TrackId=selection[0].Id,PositionMs=1000,Label="Original",Source="imported:traktor"}]).GetAwaiter().GetResult();
             var audioPlayers=new List<Audio>();
-            using var view=new SetPlanningView(state,tracks,roots,playlists,cues,new Wave(),new Cache(),new Wave(),(_,_)=>Task.FromResult<IReadOnlyList<Track>>(selection),()=>selection,()=>Task.CompletedTask,()=>{},Console.WriteLine,()=>"ffmpeg",browserQuery:new LibraryQuery(factory),audioFactory:()=>{var audio=new Audio();audioPlayers.Add(audio);return audio;});
+            using var view=new SetPlanningView(state,tracks,roots,playlists,cues,new Wave(),new Cache(),new Wave(),(_,_)=>Task.FromResult<IReadOnlyList<Track>>(selection),()=>selection,()=>Task.CompletedTask,()=>{},Console.WriteLine,()=>Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"Cratebase","tools","ffmpeg.exe"),browserQuery:new LibraryQuery(factory),audioFactory:()=>{var audio=new Audio();audioPlayers.Add(audio);return audio;});
             var host=new Window {Content=view,Width=1372,Height=550};host.Show();Dispatcher.UIThread.RunJobs();
             Wait(view.InitializeAsync());
             var browser=view.GetLogicalDescendants().OfType<DataGrid>().Single(g=>g.Name=="SetPlanningBrowserTracks");
@@ -63,19 +70,33 @@ internal static class PlanningUiChecks
             ClickNamed("SetDeckAPlay");Check(audioPlayers.Last().State==PlaybackState.Paused,"Deck A pause reaches the audio engine");
             ClickNamed("SetDeckAPlay");Check(audioPlayers.Last().State==PlaybackState.Playing,"Deck A resumes without reloading its track");
             ClickNamed("SetDeckBPlay");Check(audioPlayers.Count==2&&audioPlayers[0].Disposed&&audioPlayers[1].State==PlaybackState.Playing,"Deck B auditions independently and stops the previous deck");
+            if(phraseAudio)
+            {
+                Click("Phrasen analysieren");
+                var analyzed=System.Text.Json.JsonSerializer.Deserialize<List<SetPlan>>(state.ReadAsync(SetPlan.StateKey).GetAwaiter().GetResult()!)!.Single();
+                Check(analyzed.Entries[0].PhrasePositionsMs.Length>0&&analyzed.Entries[1].MixInMs!=null,"Playlist audio analysis persists phrase candidates and independent entry cues through the desktop UI");
+            }
             var wave=view.GetLogicalDescendants().OfType<Cratebase.App.Desktop.Controls.WaveformView>().First();
             wave.SeekCommand!.Execute(.5d);Until(()=>!view.Busy);Check(Math.Abs(audioPlayers.Last().Position.TotalSeconds-90)<.01,"Waveform click seeks audio without changing transition markers");
-            host.UpdateLayout();var start=wave.TranslatePoint(new Point(1,wave.Bounds.Height-3),host)!.Value;var end=wave.TranslatePoint(new Point(wave.Bounds.Width*.1,wave.Bounds.Height-3),host)!.Value;
-            host.MouseDown(start,MouseButton.Left);host.MouseMove(end);host.MouseUp(end,MouseButton.Left);Until(()=>!view.Busy);
+            host.UpdateLayout();DragMarker("play",.1);
             var mousePlan=System.Text.Json.JsonSerializer.Deserialize<List<SetPlan>>(state.ReadAsync(SetPlan.StateKey).GetAwaiter().GetResult()!)!.Single();
             Check(Math.Abs(mousePlan.Entries[0].PlayMs-18000)<1000,"Dragging the transition-start handle in the waveform persists its position");
             DragMarker("bass",.8);DragMarker("out",.9);
             mousePlan=System.Text.Json.JsonSerializer.Deserialize<List<SetPlan>>(state.ReadAsync(SetPlan.StateKey).GetAwaiter().GetResult()!)!.Single();
+
             Check(Math.Abs(mousePlan.Entries[0].BassTradeMs-144000)<1000&&Math.Abs(mousePlan.Entries[0].FadeOutMs-162000)<1000,"Mouse dragging also persists bass-trade and fade-out markers");
+            wave.SetViewport(.5,.5);DragMarker("bass",.75);
+            mousePlan=System.Text.Json.JsonSerializer.Deserialize<List<SetPlan>>(state.ReadAsync(SetPlan.StateKey).GetAwaiter().GetResult()!)!.Single();
+            Check(Math.Abs(mousePlan.Entries[0].BassTradeMs-135000)<1000,"Zoomed waveform dragging maps screen coordinates to the full track timeline");
+            wave.Zoom(.5,.75);Check(wave.ViewLength==.25&&wave.ViewStart>=0,"Detail waveform zoom preserves a bounded viewport");wave.SetViewport(0,1);
             Click("Kurzen Basswechsel vorschlagen");Click("Marker übernehmen");
             var json=state.ReadAsync(SetPlan.StateKey).GetAwaiter().GetResult()!;var plans=System.Text.Json.JsonSerializer.Deserialize<List<SetPlan>>(json)!;
             Check(plans.Single().Entries[0].PlayMs>150000,"Short transition markers are saved independently");
             Check(cues.GetForTrackAsync(selection[0].Id).GetAwaiter().GetResult().Single().Label=="Original","Planning leaves imported Traktor cues unchanged");
+            var energy=view.GetLogicalDescendants().OfType<ComboBox>().Single(c=>c.Name=="SetEnergyFlow");energy.SelectedIndex=2;Click("Speichern");
+            var savedFlow=System.Text.Json.JsonSerializer.Deserialize<List<SetPlan>>(state.ReadAsync(SetPlan.StateKey).GetAwaiter().GetResult()!)!.Single();Check(savedFlow.EnergyFlow==SetEnergyFlow.Arc,"Selected build-and-release energy curve persists with the desktop plan");
+            wave.Progress=.25;view.GetLogicalDescendants().OfType<Button>().First(b=>b.Content as string=="Beat 1 hier").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));Until(()=>!view.Busy);
+            var savedGrid=System.Text.Json.JsonSerializer.Deserialize<List<SetPlan>>(state.ReadAsync(SetPlan.StateKey).GetAwaiter().GetResult()!)!.Single();Check(savedGrid.Entries[0].BeatGridOverrideMs==45000&&cues.GetForTrackAsync(selection[0].Id).GetAwaiter().GetResult().Single().Label=="Original","Manual first-beat correction persists separately without editing imported cues");
             var current=(SetPlan)typeof(SetPlanningView).GetField("_plan",BindingFlags.Instance|BindingFlags.NonPublic)!.GetValue(view)!;var moved=current.Entries[0];var cue=moved.PlayMs;
             Drop([], [moved],view);Check(current.Entries.Last()==moved&&moved.PlayMs==cue,"Internal set drag-and-drop changes order while preserving transition markers");
             Click("↑");
@@ -88,6 +109,7 @@ internal static class PlanningUiChecks
             Check(browser.ItemsSource!.Cast<Track>().Select(t=>t.Id).SequenceEqual(ordered.Select(t=>t.Id)),"Embedded browser opens playlist contents in their saved order");
             var search=view.GetLogicalDescendants().OfType<TextBox>().Single(t=>t.Name=="SetPlanningSearch");search.Text="B";Until(()=>browser.ItemsSource!.Cast<Track>().Count()==1);
             Check(browser.ItemsSource!.Cast<Track>().Single().Title=="B","Embedded browser search filters its source independently");search.Text="";Until(()=>browser.ItemsSource!.Cast<Track>().Count()==2);
+            view.GetLogicalDescendants().OfType<CheckBox>().Single(c=>c.Content as string=="Übergänge anschließend analysieren").IsChecked=false;
             Click("Regelbasiert vorschlagen");
             plans=System.Text.Json.JsonSerializer.Deserialize<List<SetPlan>>(state.ReadAsync(SetPlan.StateKey).GetAwaiter().GetResult()!)!;
             Check(plans.Count==2&&plans.All(p=>p.Entries.Count==2),"Generating another proposal preserves the existing saved set");
@@ -132,8 +154,8 @@ internal static class PlanningUiChecks
             void ClickNamed(string name){var button=view.GetLogicalDescendants().OfType<Button>().Single(b=>b.Name==name);button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));Until(()=>!view.Busy);}
             void DragMarker(string id,double progress)
             {
-                var marker=wave.Markers!.Single(m=>m.Id==id);var from=wave.TranslatePoint(new Point(Math.Clamp(marker.Progress*wave.Bounds.Width,1,wave.Bounds.Width-1),wave.Bounds.Height-3),host)!.Value;
-                var to=wave.TranslatePoint(new Point(progress*wave.Bounds.Width,wave.Bounds.Height-3),host)!.Value;
+                var marker=wave.Markers!.Single(m=>m.Id==id);var from=wave.TranslatePoint(new Point(Math.Clamp((marker.Progress-wave.ViewStart)/wave.ViewLength*wave.Bounds.Width,1,wave.Bounds.Width-1),wave.Bounds.Height*.6),host)!.Value;
+                var to=wave.TranslatePoint(new Point((progress-wave.ViewStart)/wave.ViewLength*wave.Bounds.Width,wave.Bounds.Height*.6),host)!.Value;
                 host.MouseDown(from,MouseButton.Left);host.MouseMove(to);host.MouseUp(to,MouseButton.Left);Until(()=>!view.Busy);
             }
             void Drop(Track[] payloadTracks,SetPlanEntry[] entries,SetPlanningView? owner,Point? point=null)

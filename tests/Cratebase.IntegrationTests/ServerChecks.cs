@@ -23,12 +23,13 @@ internal static class ServerChecks
         var group=await playlists.CreateAsync("Techno",PlaylistNodeType.Folder,null);var playlist=await playlists.CreateAsync("Hard Techno",PlaylistNodeType.Playlist,group.Id);
         var ids=new List<long>();for(var i=0;i<3;i++)
         {
-            var path=Path.Combine(music,$"Testton-{i+1}.wav");WriteTone(path);
-            ids.Add(await tracks.UpsertAsync(new(){LibraryRootId=root.Id,RelativePath=$"Techno/Testton-{i+1}.wav",Title=$"USB-Testton {i+1}",Artist="Cratebase · Testbibliothek",DurationMs=2000,GenreRaw="Hard Techno",Format="wav",FileSizeBytes=new FileInfo(path).Length}));
+            var path=Path.Combine(music,$"Testton-{i+1}.wav");WriteTone(path,15);
+            ids.Add(await tracks.UpsertAsync(new(){LibraryRootId=root.Id,RelativePath=$"Techno/Testton-{i+1}.wav",Title=$"USB-Testton {i+1}",Artist="Cratebase · Testbibliothek",DurationMs=15000,GenreRaw="Hard Techno",Format="wav",FileSizeBytes=new FileInfo(path).Length}));
         }
         await playlists.AddTracksAsync(playlist.Id,ids.ToArray());
         var store=new JsonFavoriteProfileStore(Path.Combine(directory,"favorites.json"));await store.SaveAsync(new(){ActiveProfileName="USB-Test",Profiles=[new(){Name="USB-Test",Targets=new(){[0]=new(LibraryTargetKind.Playlist,"Hard Techno",playlist.Id)}}]});
-        await using var server=new LibraryServer(tracks,roots,playlists,query,new TargetActions(tracks,roots,playlists,new TagLibTagReader(),query),store,Path.Combine(directory,"cache"),new LibraryRevision(factory));
+        await using var server=new LibraryServer(tracks,roots,playlists,query,new TargetActions(tracks,roots,playlists,new TagLibTagReader(),query),store,Path.Combine(directory,"cache"),new LibraryRevision(factory),collaborationState:new WorkspaceStateStore(factory));
+        var shared=await server.Collaboration!.CreateAsync("Shared Collection");await server.Collaboration.EnableSharedAsync(shared.RootId,Path.Combine(directory,"shared"));await server.Collaboration.EnsureTaggedCollectionAsync();
         await server.StartAsync(new(){Port=5875,AccessKey="cratebase-usb-test-only-not-a-real-library-key"});
         Console.WriteLine("Isolated USB fixture running at http://127.0.0.1:5875; "+directory);
         await Task.Delay(Timeout.InfiniteTimeSpan);
@@ -53,7 +54,8 @@ internal static class ServerChecks
         Check(!(await tracks.GetByIdAsync(track.Id))!.Trash&&(await query.TotalsAsync(new(new(LibraryTargetKind.Collection,"All")))).Count==2,"Trash migration is additive and repeatable; existing tracks default to unmarked");
         await favorites.SaveAsync(new(){Profiles=[new(){Name="Test",Targets=new(){[0]=new(LibraryTargetKind.Playlist,node.Name,node.Id),[1]=new(LibraryTargetKind.Directory,"Techno",Path:Path.Combine(music,"Techno"))}}]});
         var listener=new TcpListener(IPAddress.Loopback,0);listener.Start();var port=((IPEndPoint)listener.LocalEndpoint).Port;listener.Stop();
-        var settings=new ServerSettings{Port=port,FfmpegPath=Environment.GetEnvironmentVariable("CRATEBASE_TEST_FFMPEG")??"ffmpeg"};
+        var settings=new ServerSettings{Port=port};
+        if(Environment.GetEnvironmentVariable("CRATEBASE_TEST_FFMPEG") is {Length:>0} encoder)settings.FfmpegPath=encoder;
         var remotePlayer=new RemotePlayer();
         await using var server=new LibraryServer(tracks,roots,playlists,query,new TargetActions(tracks,roots,playlists,new TagLibTagReader(),query),favorites,Path.Combine(directory,"cache"),new LibraryRevision(factory),remotePlayer);
         var events=0;server.Changed+=_=>events++;
@@ -130,8 +132,8 @@ internal static class ServerChecks
         public Task LoadAsync(IReadOnlyList<Track> queue,int index,long position,bool playing,CancellationToken ct){State=new(queue[index].Id,playing,position,queue[index].DurationMs,80,queue.Select(t=>t.Id).ToArray(),index);return Task.CompletedTask;}
         public Task CommandAsync(Cratebase.Core.Abstractions.RemotePlaybackCommand command,CancellationToken ct){State=State with{Playing=command.Action=="play"};return Task.CompletedTask;}
     }
-    private static void WriteTone(string path)
+    private static void WriteTone(string path,int seconds=2)
     {
-        const int samples=44100*2;using var w=new BinaryWriter(File.Create(path));w.Write("RIFF"u8);w.Write(36+samples*2);w.Write("WAVEfmt "u8);w.Write(16);w.Write((short)1);w.Write((short)1);w.Write(44100);w.Write(88200);w.Write((short)2);w.Write((short)16);w.Write("data"u8);w.Write(samples*2);for(var i=0;i<samples;i++)w.Write((short)(12000*Math.Sin(i*2*Math.PI*440/44100)));
+        int samples=44100*seconds;using var w=new BinaryWriter(File.Create(path));w.Write("RIFF"u8);w.Write(36+samples*2);w.Write("WAVEfmt "u8);w.Write(16);w.Write((short)1);w.Write((short)1);w.Write(44100);w.Write(88200);w.Write((short)2);w.Write((short)16);w.Write("data"u8);w.Write(samples*2);for(var i=0;i<samples;i++)w.Write((short)(12000*Math.Sin(i*2*Math.PI*440/44100)));
     }
 }

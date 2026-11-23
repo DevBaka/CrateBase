@@ -12,6 +12,16 @@ Die Oberfläche prüft außerdem die grundlegenden [YouTube-Kapitelvorgaben](htt
 
 Die optionale Kurzfassung kürzt lange Tracknamen mit sichtbaren Auslassungszeichen auf insgesamt höchstens 4.500 UTF-8-Bytes; die vollständige Fassung wird zusätzlich gespeichert. Das lässt Reserve gegenüber dem dokumentierten [5.000-Byte-Limit der YouTube-API](https://developers.google.com/youtube/data/reference/rest/v3/videos#snippet.description). Es werden dafür keine Tracks oder Zeitstempel weggelassen. Bei extrem vielen Einträgen, bei denen selbst gekürzte Namen nicht passen, wird die Überschreitung gemeldet.
 
+## Letzte Historys automatisch finden
+
+**Letzte Traktor-Historys finden …** durchsucht `Dokumente/Native Instruments/Traktor*/History`, einschließlich weiterer Versions- und Cratebase-Ordner. Eigene History-Ordner lassen sich hinzufügen und werden gespeichert. Es werden wahlweise die letzten **10 oder 20 unterschiedlichen History-Dateien** nach Änderungszeit gesucht; inhaltsgleiche Kopien erscheinen einmal. Die Quelldateien bleiben unverändert.
+
+Am besten zuerst die Aufnahme auswählen: Ein lesbares Aufnahmedatum wie `2026-10-25_FrontMain.mp4` und Traktors `history_2026y10m25d_…` dienen zur Vorsortierung. Ohne erkennbares Dateinamen-Datum wird, wenn vorhanden, das Dateiänderungsdatum verwendet und ausdrücklich als solches gekennzeichnet. Mehrdeutige alte Namen wie `HISTORY10261025.nml` werden nicht als Datum geraten. Das ist eine Auswahlhilfe, kein Beleg, dass eine History tatsächlich zur Aufnahme gehört.
+
+Die Liste zeigt Traktor-Version, Session-Datum, Änderungszeit, Datumsnähe und bei Auswahl eine Vorschau der Tracknamen. **Ausgewählte History übernehmen** wählt eine Datei. Alternativ mehrere Checkboxen markieren oder **Alle angezeigten gemeinsam prüfen** verwenden. Die gewählten Historys liefern dann einen gemeinsamen Track-Kandidatenpool ohne doppelte Dateipfade. Erst **Audio-Abgleich starten** sucht nach den tatsächlich hörbaren Tracks und ihren Einsatzzeiten. Es wird nicht die vermeintlich passende History allein anhand des Datums automatisch als richtig bestätigt.
+
+Tests: `--recent-history-checks` prüft Grenzen, Datumszuordnung und Kopien; `--history-ui-checks` prüft Suche und gemeinsame Übernahme. Auf dem Entwicklungs-PC wurden zusätzlich 20 echte Historys gefunden und erfolgreich eingelesen.
+
 ## Was die Analyse leistet und was offen bleibt
 
 Überlappende Treffer desselben Interpreten und Titels sowie Fragmente mit höchstens 20 Sekunden Lücke werden bereits in der Prüftabelle zusammengefasst, auch bei gleichnamigen Dateikopien. Spätere erneute Einsätze bleiben getrennt. Schwache Fragmente verschieben einen starken Anfang nicht nach vorne. Die Spalte **Treffer** zeigt die zusammengefassten Belege; `RawMatches` im JSON erhält die ursprünglichen Einzelabschnitte. Bereits gespeicherte Berichte werden beim Öffnen ebenfalls zusammengefasst; anschließend gespeicherte Zeitkorrekturen und Auswahlen bleiben erhalten.

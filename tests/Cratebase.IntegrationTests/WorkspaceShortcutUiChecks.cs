@@ -1,3 +1,4 @@
+using Avalonia;
 using System.Reflection;
 using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
@@ -20,8 +21,28 @@ internal static class WorkspaceShortcutUiChecks
     {
         var keyboardButton=window.GetLogicalDescendants().OfType<Button>().Single(b=>Equals(b.Content,"Tasten"));
         Until(()=>keyboardButton.IsEnabled);
-        var buttons=window.GetLogicalDescendants().OfType<ToggleButton>().Where(b=>b.Content is string s&&new[]{"Club","Extended","Intro","Trash"}.Contains(s)).ToArray();
-        Check(buttons.Select(b=>b.Content).SequenceEqual(new[]{"Club","Extended","Intro","Trash"}),"Player tag buttons are ordered Club, Extended, Intro, Trash");
+        var buttons=window.GetLogicalDescendants().OfType<ToggleButton>().Where(b=>b.Content is string s&&new[]{"Club","Extended","Intro","OK","Chill","Trash","Melodic","Abriss","Banger","Kinky","Good Vibes","Depressed","Remixes/Bootleg","Party","Classic","Dark","Uplifting","Oldschool"}.Contains(s)).ToArray();
+        Check(Grid.GetColumn(buttons.Single(b=>Equals(b.Content,"Chill")))==Grid.GetColumn(buttons.Single(b=>Equals(b.Content,"OK")))+1,"Chill sits directly beside OK");
+        Check(buttons.Select(b=>b.Content).SequenceEqual(new[]{"Club","Extended","Intro","OK","Chill","Trash","Melodic","Abriss","Banger","Kinky","Good Vibes","Depressed","Remixes/Bootleg","Party","Classic","Dark","Uplifting","Oldschool"}),"Player exposes Club, Extended/Intro and Banger/Trash controls");
+        Check(Grid.GetRow(buttons.Single(b=>Equals(b.Content,"Intro")))==0&&Grid.GetRow(buttons.Single(b=>Equals(b.Content,"Banger")))==2,"Player uses the requested three-column tag rows");
+        var playerPanel=window.GetLogicalDescendants().OfType<Grid>().Single(g=>g.Name=="WorkspacePlayerPanel");
+        foreach(var size in new[]{new Avalonia.Size(1050,680),new Avalonia.Size(1400,820)})
+        {
+            window.Width=size.Width;window.Height=size.Height;window.Measure(size);window.Arrange(new Avalonia.Rect(size));Dispatcher.UIThread.RunJobs();
+            var sessionButton=window.GetLogicalDescendants().OfType<Button>().Single(b=>b.Name=="ListeningSessionMode");
+            var transport=(StackPanel)sessionButton.Parent!;var volume=transport.Children.OfType<Slider>().Single();
+            var sessionPoint=sessionButton.TranslatePoint(new Avalonia.Point(0,0),playerPanel);var volumePoint=volume.TranslatePoint(new Avalonia.Point(0,0),playerPanel);
+            Check(sessionPoint.HasValue&&volumePoint.HasValue&&sessionPoint.Value.Y>=volumePoint.Value.Y+volume.Bounds.Height&&sessionPoint.Value.Y+sessionButton.Bounds.Height<=playerPanel.Bounds.Height+.5,"Session selector stays below volume and inside the desktop player");
+            foreach(var tagButton in buttons)
+            {
+                var point=tagButton.TranslatePoint(new Avalonia.Point(0,0),playerPanel);
+                Check(point.HasValue&&point.Value.Y>=0&&point.Value.Y+tagButton.Bounds.Height<=playerPanel.Bounds.Height+.5&&tagButton.Bounds.Height>=24,$"{tagButton.Content} remains inside the player at {size.Width}×{size.Height}");
+            }
+        }
+        var playbackMode=window.GetLogicalDescendants().OfType<Button>().Single(b=>b.Name=="PlaybackOrderMode");Click(playbackMode);Until(()=>player.ShuffleEnabled);
+        Check(playbackMode.Content?.ToString()?.Contains("Zufällig")==true,"Desktop player exposes a direct sequential/shuffle switch");Click(playbackMode);Until(()=>!player.ShuffleEnabled);
+        var favoritesExpander=window.GetLogicalDescendants().OfType<Expander>().Single(e=>e.Name=="FavoritesExpander");
+        favoritesExpander.IsExpanded=false;Check(!favoritesExpander.IsExpanded,"Favorite slots can collapse independently of the player and track panes");favoritesExpander.IsExpanded=true;
         Check(buttons.All(b=>!b.IsEnabled),"Player tag buttons stay disabled without a loaded track");
         var root=Pump(roots.AddOrGetAsync(directory,"Test audio"));
         var track=new Track {LibraryRootId=root.Id,RelativePath="player.wav",Title="Player track",Format="wav"};
@@ -29,11 +50,28 @@ internal static class WorkspaceShortcutUiChecks
         Pump(player.PlayAsync(track,[track]));
         Check(buttons.All(b=>b.IsEnabled&&b.IsChecked!=true),"Loading a track enables its actual player tag states");
         var panes=(TrackPaneViewModel[])Field("_panes").GetValue(window)!;
+        var priorSource=panes[0].Source;panes[0].SetFilters([new("title",MetadataOperator.Equals,"No matching title")]);Until(()=>!panes[0].Busy);
+        var nestedPath=Path.Combine("folder_under","nested","track.wav");Directory.CreateDirectory(Path.GetDirectoryName(Path.Combine(directory,nestedPath))!);File.WriteAllBytes(Path.Combine(directory,nestedPath),[0]);
+        var nested=new Track{LibraryRootId=root.Id,RelativePath=nestedPath,Title="Nested folder song",Format="wav"};nested.Id=Pump(tracks.UpsertAsync(nested));
+        Pump(panes[0].OpenAsync(new(LibraryTargetKind.Directory,"Folder",Path:Path.Combine(directory,"folder_under"))));
+        Check(panes[0].Options.Filters.Count==0&&panes[0].Tracks.Any(t=>t.Id==nested.Id),"Opening a parent folder finds Windows subfolder paths without inheriting another collection's filters");
+        Pump(panes[0].OpenAsync(priorSource));Check(panes[0].Options.Filters.Single().Value=="No matching title","Returning to a source restores its own metadata filters");panes[0].SetFilters([]);Until(()=>!panes[0].Busy);
         Pump(panes[0].OpenAsync(new(LibraryTargetKind.Playlist,"Other playlist",-999)));
         foreach(var button in buttons)Click(button);
-        Until(()=>track.ClubReady&&track.Extended&&track.Intro&&track.Trash);
+        Until(()=>track.ClubReady&&track.Extended&&track.Intro&&track.Trash&&track.Banger&&track.Chill&&track.Ok&&track.Melodic&&track.Abriss&&track.Kinky&&track.GoodVibes&&track.Depressed&&track.RemixBootleg&&track.Party&&track.Classic&&track.Dark&&track.Uplifting&&track.Oldschool);
         var stored=Pump(tracks.GetByIdAsync(track.Id))!;
-        Check(stored.ClubReady&&stored.Extended&&stored.Intro&&stored.Trash&&buttons.All(b=>b.IsChecked==true),"Player buttons persist all marks while a different browser source is open");
+        Check(stored.ClubReady&&stored.Extended&&stored.Intro&&stored.Trash&&stored.Banger&&stored.Chill&&stored.Ok&&stored.Melodic&&stored.Abriss&&stored.Kinky&&stored.GoodVibes&&stored.Depressed&&stored.RemixBootleg&&stored.Party&&stored.Classic&&stored.Dark&&stored.Uplifting&&stored.Oldschool&&buttons.All(b=>b.IsChecked==true),"Player buttons persist all marks while a different browser source is open");
+        Pump((Task)typeof(WorkspaceWindow).GetMethod("RefreshCommunityTargetsAsync",BindingFlags.Instance|BindingFlags.NonPublic)!.Invoke(window,null)!);
+        Check(!window.GetLogicalDescendants().OfType<ToggleButton>().Any(b=>Equals(b.Content,"Hetzers")||Equals(b.Content,"Shared Collection")),"Default shared collection needs no manual player button");
+        Until(()=>Directory.GetFiles(Path.Combine(directory,"Hetzers"),"*.wav",SearchOption.AllDirectories).Length==1);
+        Check(File.Exists(Path.Combine(directory,"player.wav")),"Tagging automatically shares a copy while preserving the personal original");
+        var collab=System.Text.Json.JsonSerializer.Deserialize<Cratebase.Server.CollabState>(Pump(state.ReadAsync(Cratebase.Server.Collaboration.StateKey))!)!;var copyId=collab.SharedFiles.Values.Single();
+        var server=(Cratebase.Server.LibraryServer)Field("_server").GetValue(window)!;
+        Pump(server.Collaboration!.ChangeAsync(s=>s.SharedReviews.Add(new(s.Collections.Single().RootId,Guid.NewGuid(),"Friend",copyId,new(Trash:true,Banger:true),DateTime.UtcNow))));
+        Pump((Task)typeof(WorkspaceWindow).GetMethod("RefreshCommunityTargetsAsync",BindingFlags.Instance|BindingFlags.NonPublic)!.Invoke(window,null)!);
+        Check(track.PeerTrashNote.Contains("Friend")&&track.PeerBangerNote.Contains("Friend")&&buttons.Single(b=>Equals(b.Content,"Banger")).BorderThickness.Left==2,"Other participants' marks tint the player controls without changing the current track's own checkboxes");
+        // Keep the existing club-export fixture limited to its original selected track.
+        Pump(((Cratebase.Core.Abstractions.ILibraryQuery)Field("_query").GetValue(window)!).SetClubReadyAsync([copyId],false));
         var settings=(KeyboardSettings)Field("_keyboard").GetValue(window)!;
         var chord=new ShortcutBinding {Key=Key.F9,Modifiers=KeyModifiers.Control,Action=ShortcutAction.ClubToggle};settings.ActiveProfile.Bindings.Add(chord);
         window.Activate();buttons[0].Focus();
@@ -67,6 +105,14 @@ internal static class WorkspaceShortcutUiChecks
         Until(()=>System.Text.Json.JsonSerializer.Deserialize<KeyboardSettings>(Pump(state.ReadAsync("keyboard-shortcuts-v1"))!)!.ActiveProfile.MediaKeysTagMode);
         Check(((KeyboardSettings)Field("_keyboard").GetValue(window)!).ActiveProfile.MediaKeysTagMode,"Media-key mode selector persists the active profile mode");
         var missing=new Track {LibraryRootId=root.Id,RelativePath="not-here.wav",Title="Missing UI track"};missing.Id=Pump(tracks.UpsertAsync(missing));
+        player.FollowRoom(track,Path.Combine(directory,track.RelativePath),1000,true,(_,_)=>Task.CompletedTask);
+        var startShared=typeof(WorkspaceWindow).GetMethod("StartLibraryPlaybackAsync",BindingFlags.Instance|BindingFlags.NonPublic)!;
+        Pump((Task)startShared.Invoke(window,new object[]{missing,new[]{missing},panes[0].Source})!);
+        Check(Pump(tracks.GetByIdAsync(missing.Id))!.MissingSinceUtc!=null&&player.FollowingRoom&&player.CurrentTrack?.Id==track.Id,"Missing shared-room selections are marked without stopping the current player or crashing the window");
+        var safe=typeof(WorkspaceWindow).GetMethod("Safe",BindingFlags.Instance|BindingFlags.NonPublic)!;
+        Pump((Task)safe.Invoke(window,new object[]{new Func<Task>(()=>(Task)startShared.Invoke(window,new object[]{track,new[]{track},panes[0].Source})!)})!);
+        Check(player.FollowingRoom,"Shared playback server errors are contained by the same guard used by the double-click handler");
+        player.FollowRoom(null,null,0,false,null);
         Pump(player.PlayAsync(missing,[missing,track]));
         Pump(panes[0].OpenAsync(new(LibraryTargetKind.UnreachableFiles,"Datei nicht erreichbar")));
         Check(panes[0].Tracks.Single().Id==missing.Id&&panes[0].Tracks[0].FileAvailability=="Datei nicht erreichbar","Missing-file browser source lists the skipped track with its persistent status tag");

@@ -1,0 +1,64 @@
+using Cratebase.Core.Models;
+namespace Cratebase.Server;
+
+public sealed record CollabCollection(Guid Id,string Name,long RootId,string? Directory=null,bool Shared=false);
+public sealed record CollabRights(bool Stream=false,bool Download=false,bool EditPlaylists=false,bool ListenTogether=false,bool ApplyLibraryTags=false,bool QueueLinks=false);
+public sealed record CollabGrant(Guid Id,string Label,long RootId,string KeyHash,CollabRights Rights,DateTime ExpiresUtc,string? TransportKey=null,LibraryTarget? Source=null);
+public sealed record CollabInvitation(string Address,string Key,string? AlternateAddress=null,bool Encrypted=false,string[]? Addresses=null,string? Name=null,Guid? SharedId=null,string? SharedName=null,string? LibraryKey=null,CollabInvitation[]? Access=null,bool GranularAccess=false,bool AutoListen=false);
+public sealed record CollabConnection(Guid Id,string Name,string Address,string Key,bool AllowHttp=false,CollabCatalog? Cached=null,string? AlternateAddress=null,bool Encrypted=false,string[]? Addresses=null,Guid? SessionSourceId=null);
+public sealed record CollabNode(long Id,long? ParentId,string Name,bool Folder);
+public sealed record CollabCatalog(Guid HostId,string Name,string Revision,long RootId,CollabRights Rights,CollabNode[] Nodes,bool DynamicRoot=false,int SnapshotVersion=0,Guid ViewerId=default);
+public sealed record CollabSnapshotPacket(string Kind,CollabCatalog? Catalog=null,CollabTrack[]? Tracks=null,SharedLibraryMember[]? Members=null,long TrackCount=0,long MemberCount=0);
+public sealed record CollabTrack(long Id,string Title,string Artist,string? Album,string? Genre,string? SubGenre,double? Bpm,string? MusicalKey,
+    string Format,int DurationMs,long Bytes,int? BitrateKbps,bool Club,bool Extended,bool Intro,bool Trash,string? Comment=null,string? Comment2=null,string? Color=null,int Rating=0,int? Year=null,bool Missing=false,bool Banger=false,string? ContentHash=null,bool Chill=false,bool Ok=false,bool Melodic=false,bool Abriss=false,bool Kinky=false,[property:System.Text.Json.Serialization.JsonPropertyName("goodvibes")] bool GoodVibes=false,bool Depressed=false,[property:System.Text.Json.Serialization.JsonPropertyName("remixbootleg")] bool RemixBootleg=false,bool Party=false,bool Classic=false,bool Dark=false,bool Uplifting=false,bool Oldschool=false)
+{
+    public string PeerTrashNote {get;init;}="";
+    public string PeerBangerNote {get;init;}="";
+    public string Availability=>Missing?"Beim Peer nicht erreichbar":"";
+    public static CollabTrack From(Track t)=>new(t.Id,t.DisplayTitle,t.DisplayArtist,t.Album,t.GenreRaw,t.SubGenre,t.Bpm,t.MusicalKey,t.Format,t.DurationMs,t.FileSizeBytes,t.BitrateKbps,t.ClubReady,t.Extended,t.Intro,t.Trash,t.Comment,t.Comment2,t.ColorTag,t.Rating,t.Year,t.MissingSinceUtc.HasValue,t.Banger,Chill:t.Chill,Ok:t.Ok,Melodic:t.Melodic,Abriss:t.Abriss,Kinky:t.Kinky,GoodVibes:t.GoodVibes,Depressed:t.Depressed,RemixBootleg:t.RemixBootleg,Party:t.Party,Classic:t.Classic,Dark:t.Dark,Uplifting:t.Uplifting,Oldschool:t.Oldschool);
+    public Track ToLocal()=>new(){Title=Title,Artist=Artist,Album=Album,GenreRaw=Genre,SubGenre=SubGenre,Bpm=Bpm,MusicalKey=MusicalKey,Format=Format,DurationMs=DurationMs,BitrateKbps=BitrateKbps,ClubReady=Club,Extended=Extended,Intro=Intro,Trash=Trash,Banger=Banger,Chill=Chill,Ok=Ok,Melodic=Melodic,Abriss=Abriss,Kinky=Kinky,GoodVibes=GoodVibes,Depressed=Depressed,RemixBootleg=RemixBootleg,Party=Party,Classic=Classic,Dark=Dark,Uplifting=Uplifting,Oldschool=Oldschool,Comment=Comment,Comment2=Comment2,ColorTag=Color,Rating=Rating,Year=Year,DateAddedUtc=DateTime.UtcNow,DateModifiedUtc=DateTime.UtcNow};
+}
+public sealed record CollabPage(CollabTrack[] Tracks,int Total);
+public sealed record CollabEdit(string Action,long? Id=null,long? ParentId=null,string? Name=null,bool Folder=false,long[]? TrackIds=null);
+public sealed record CollabAudit(DateTime At,string Actor,string Action,long? NodeId);
+public sealed record CollabPending(Guid Id,CollabEdit Edit,string Baseline,string Status,string? Error,DateTime CreatedUtc,long? TemporaryId=null);
+public sealed record CollabRelaySettings(bool Enabled=false,string Address="",Guid DeviceId=default,string DeviceKey="",bool AllowHttp=false,int Workers=4);
+public sealed class CollabState
+{
+    public Guid HostId {get;set;}=Guid.NewGuid();
+    public List<CollabCollection> Collections {get;set;}=[];
+    public Guid? TaggedCollectionId {get;set;}
+    public List<CollabGrant> Grants {get;set;}=[];
+    public List<CollabConnection> Connections {get;set;}=[];
+    public List<CollabAudit> Audit {get;set;}=[];
+    public Dictionary<string,long> ImportedTracks {get;set;}=[];
+    public CollabRelaySettings Relay {get;set;}=new();
+    public Dictionary<string,CollabPersonalTags> PersonalTags {get;set;}=[];
+    public Dictionary<Guid,string> DownloadFolders {get;set;}=[];
+    public Dictionary<string,CollabReview[]> CachedReviews {get;set;}=[];
+    public Dictionary<Guid,string> ArchiveFiles {get;set;}=[];
+    public Dictionary<long,List<CollabCue>> TrackCues {get;set;}=[];
+    public Dictionary<Guid,DateTime> ArchiveExports {get;set;}=[];
+    public List<CollabReview> SharedReviews {get;set;}=[];
+    public List<CollabActivity> Activities {get;set;}=[];
+    public bool DirectSharingEnabled {get;set;}
+    public int DirectSharingPort {get;set;}=5876;
+    public List<CollabMirrorBinding> Mirrors {get;set;}=[];
+    public Dictionary<string,long> SharedFiles {get;set;}=[];
+    public Dictionary<long,string> FileHashes {get;set;}=[];
+    public Dictionary<string,CollabPersonalTags> PendingReviews {get;set;}=[];
+    public Dictionary<Guid,string> MirrorErrors {get;set;}=[];
+    public Dictionary<Guid,Guid> GroupOwners {get;set;}=[];
+    public List<string> AccessFolders {get;set;}=[];
+    public bool InternetEnabled {get;set;}=true;
+    public bool InternetRelayOnly {get;set;}
+    public List<CollabIceServer> IceServers {get;set;}=[];
+}
+public sealed record CollabIceServer(string Url,string? Username=null,string? Credential=null);
+public sealed record CollabMirrorBinding(Guid CollectionId,Guid PeerId);
+public sealed record CollabPairRequest(Guid SharedId,CollabInvitation Invitation);
+public sealed record CollabPersonalTags(bool? Club=null,bool? Extended=null,bool? Intro=null,bool? Trash=null,string? Genre=null,string? SubGenre=null,string? Comment=null,int? Rating=null,string[]? Lists=null,string? Review=null,bool? Banger=null,double? Bpm=null,string? Comment2=null,bool? Chill=null,bool? Ok=null,bool? Melodic=null,bool? Abriss=null,bool? Kinky=null,[property:System.Text.Json.Serialization.JsonPropertyName("goodvibes")] bool? GoodVibes=null,bool? Depressed=null,[property:System.Text.Json.Serialization.JsonPropertyName("remixbootleg")] bool? RemixBootleg=null,bool? Party=null,bool? Classic=null,bool? Dark=null,bool? Uplifting=null,bool? Oldschool=null);
+public sealed record CollabReview(long RootId,Guid AuthorId,string Author,long TrackId,CollabPersonalTags Tags,DateTime UpdatedUtc);
+public sealed record CollabActivity(Guid Id,long RootId,Guid AuthorId,string Author,long TrackId,string Kind,string Text,DateTime AtUtc,string Title="",string Artist="",int? Rating=null);
+public sealed record CollabActivityPost(long TrackId,string Kind,string Text);
+public sealed record CollabReviewPage(CollabReview[] Reviews,int Total);

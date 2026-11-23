@@ -13,6 +13,7 @@ using Cratebase.Data.Repositories;
 using Cratebase.Import;
 using Cratebase.Scanning;
 using Cratebase.Tagging;
+using Cratebase.Server;
 
 internal static class RecorderChecks
 {
@@ -29,7 +30,9 @@ internal static class RecorderChecks
         var player=new WorkspacePlayer(new Audio(),roots,null!,null!,new Stripes(),tracks);
         var actions=new TargetActions(tracks,roots,playlists,new TagLibTagReader(),new LibraryQuery(factory));
         var sync=new CollectionSync(tracks,roots,playlists,state,new WorkspaceCheckpoint(factory));
-        var window=new WorkspaceWindow(tracks,roots,playlists,new LibraryQuery(factory),actions,sync,state,new JsonFavoriteProfileStore(Path.Combine(directory,"favorites.json")),new JsonQuickAccessStore(Path.Combine(directory,"quick.json")),new LibraryScanner(tracks,roots,new TagLibTagReader()),new TagLibTagReader(),player,vm,new FfmpegAudioRecorder(),new ClubMediaExporter(roots,new LibraryQuery(factory),sync));
+        var server=new LibraryServer(tracks,roots,playlists,new LibraryQuery(factory),actions,new JsonFavoriteProfileStore(Path.Combine(directory,"favorites.json")),Path.Combine(directory,"streams"),new LibraryRevision(factory),collaborationState:state);
+        var shared=server.Collaboration!.CreateAsync("Hetzers").GetAwaiter().GetResult();server.Collaboration.EnableSharedAsync(shared.RootId,Path.Combine(directory,"Hetzers")).GetAwaiter().GetResult();
+        var window=new WorkspaceWindow(tracks,roots,playlists,new LibraryQuery(factory),actions,sync,state,new JsonFavoriteProfileStore(Path.Combine(directory,"favorites.json")),new JsonQuickAccessStore(Path.Combine(directory,"quick.json")),new LibraryScanner(tracks,roots,new TagLibTagReader()),new TagLibTagReader(),player,vm,new FfmpegAudioRecorder(),new ClubMediaExporter(roots,new LibraryQuery(factory),sync),server:server);
         var chooser=window.GetLogicalDescendants().OfType<ComboBox>().Single(c=>c.ItemsSource is string[] modes && modes.Contains("Set Recorder"));
         var view=window.GetLogicalDescendants().OfType<SetRecorderView>().Single();
         Check(!view.IsVisible,"Library is the default workspace");
@@ -59,7 +62,7 @@ internal static class RecorderChecks
         planner.Measure(new Size(1372,550));planner.Arrange(new Rect(0,0,1372,550));
         var planTable=planner.GetLogicalDescendants().OfType<DataGrid>().Single(g=>g.Name=="SetPlanTracks");
         Check(planTable.Bounds.Height>50,"Set planning keeps its track table usable at desktop size");
-        Check(planner.GetLogicalDescendants().OfType<Cratebase.App.Desktop.Controls.WaveformView>().Count()==2,"Planning has independent A/B waveforms");
+        Check(planner.GetLogicalDescendants().OfType<Cratebase.App.Desktop.Controls.WaveformView>().Count()==4,"Planning has independent A/B detail and overview waveforms");
         var music=Path.Combine(directory,"indexed-music");var genreFolder=Path.Combine(music,"Techno");Directory.CreateDirectory(genreFolder);
         var fixture=Path.Combine(genreFolder,"fixture.wav");
         using(var writer=new BinaryWriter(File.Create(fixture)))
@@ -85,6 +88,7 @@ internal static class RecorderChecks
         }
         Check(clubItem?.IsExpanded==true && clubItem.Items.Count==2,"Club Collection expands to show Unsorted and its own playlist");
         WorkspaceShortcutUiChecks.Run(window,player,tracks,roots,playlists,state,directory);
+        DjSetupUiChecks.Run(window,state,directory);
         vm.StartRecordingCommand.ExecuteAsync(Path.Combine(directory,"second.flac")).GetAwaiter().GetResult();
         window.Close();
         for(var i=0;i<100&&window.IsVisible;i++) {Avalonia.Threading.Dispatcher.UIThread.RunJobs();Thread.Sleep(10);}

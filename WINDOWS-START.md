@@ -8,6 +8,14 @@ Die vier Starter funktionieren auch aus einem Ordner mit Leerzeichen:
 - `start-traktor-live-stems.bat`: Traktor mit Live Stems
 - `start-traktor-sync.bat`: LAN-Synchronisierung, ohne GPU-Laufzeit
 
+Optional für gemeinsame Collections ohne Portfreigabe an den Teilnehmer-PCs:
+`start-collab-relay.bat` startet einen eigenen Relay-Dienst. Einrichtung und
+HTTPS-Konfiguration: [Collections & Collab](docs/Collab-Collections.md).
+Im normalen Einladungsablauf ist dieser Dienst nicht erforderlich: Cratebase
+vermittelt Direkt-P2P automatisch über öffentliche Dienste. Beide Apps einmal
+starten, dann einen `cratebase://join/…`-Link erstellen und annehmen. Windows kann
+beim ersten Öffnen eines solchen Links die App-Auswahl bestätigen lassen.
+
 Beim ersten Start werden fehlende Laufzeiten heruntergeladen und unter
 `%LOCALAPPDATA%\Cratebase` eingerichtet. Es ist keine globale Python-, .NET-,
 CUDA-Toolkit-, Compiler- oder Ollama-Installation erforderlich. Die Apps werden

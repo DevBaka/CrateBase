@@ -4,6 +4,10 @@ namespace Cratebase.Core.Abstractions;
 
 public interface IPlaylistRepository
 {
+    Task<bool> ReplaceImportedTracksAsync(long playlist,IReadOnlyList<long> expected,IReadOnlyList<long> replacement,CancellationToken ct=default)=>throw new NotSupportedException();
+    Task ReplaceTrackAsync(long playlist,long original,long replacement,CancellationToken ct=default)=>throw new NotSupportedException();
+    Task<long?> ApplySharedEditAsync(long rootId,long expectedRevision,SharedPlaylistEdit edit,CancellationToken ct=default)=>throw new NotSupportedException();
+    Task<long?> SharedOperationAsync(long rootId,Guid grantId,Guid operationId,CancellationToken ct=default)=>Task.FromResult<long?>(null);
     /// <summary>Der komplette Baum in einem Rutsch (flache Liste, ParentId bildet die Hierarchie) – für ~zehntausende Knoten unproblematisch, im Gegensatz zur Track-Suche.</summary>
     Task<IReadOnlyList<PlaylistNode>> GetAllNodesAsync(CancellationToken ct = default);
     Task<long> EnsureClubRootAsync(CancellationToken ct = default);

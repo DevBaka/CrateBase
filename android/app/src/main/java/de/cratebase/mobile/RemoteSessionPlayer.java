@@ -11,17 +11,17 @@ public final class RemoteSessionPlayer extends ForwardingPlayer {
     public RemoteSessionPlayer(Player player,PlaybackService service){super(player);this.service=service;}
     @Override public void addListener(Player.Listener listener){listeners.add(listener);super.addListener(listener);}
     @Override public void removeListener(Player.Listener listener){listeners.remove(listener);super.removeListener(listener);}
-    @Override public void play(){if(service.remoteMode)service.remoteCommand("play",null);else super.play();}
-    @Override public void pause(){if(service.remoteMode)service.remoteCommand("pause",null);else super.pause();}
-    @Override public void setPlayWhenReady(boolean value){if(service.remoteMode)service.remoteCommand(value?"play":"pause",null);else super.setPlayWhenReady(value);}
+    @Override public void play(){if(service.remoteMode||service.sharedMode())service.remoteCommand("play",null);else super.play();}
+    @Override public void pause(){if(service.remoteMode||service.sharedMode())service.remoteCommand("pause",null);else super.pause();}
+    @Override public void setPlayWhenReady(boolean value){if(service.remoteMode||service.sharedMode())service.remoteCommand(value?"play":"pause",null);else super.setPlayWhenReady(value);}
     @Override public void prepare(){if(!service.remoteMode)super.prepare();}
-    @Override public void stop(){if(service.remoteMode)service.remoteCommand("pause",null);else super.stop();}
-    @Override public void seekToNextMediaItem(){if(service.remoteMode)service.remoteCommand("next",null);else super.seekToNextMediaItem();}
-    @Override public void seekToPreviousMediaItem(){if(service.remoteMode)service.remoteCommand("previous",null);else super.seekToPreviousMediaItem();}
-    @Override public void seekToNext(){if(service.remoteMode)service.remoteCommand("next",null);else super.seekToNext();}
-    @Override public void seekToPrevious(){if(service.remoteMode)service.remoteCommand("previous",null);else super.seekToPrevious();}
-    @Override public void seekTo(long position){if(service.remoteMode)service.seekSelected(position);else super.seekTo(position);}
-    @Override public void seekTo(int index,long position){if(service.remoteMode)service.seekSelected(position);else super.seekTo(index,position);}
+    @Override public void stop(){if(service.remoteMode||service.sharedMode())service.remoteCommand("pause",null);else super.stop();}
+    @Override public void seekToNextMediaItem(){if(service.remoteMode||service.sharedMode())service.remoteCommand("next",null);else super.seekToNextMediaItem();}
+    @Override public void seekToPreviousMediaItem(){if(service.remoteMode||service.sharedMode())service.remoteCommand("previous",null);else super.seekToPreviousMediaItem();}
+    @Override public void seekToNext(){if(service.remoteMode||service.sharedMode())service.remoteCommand("next",null);else super.seekToNext();}
+    @Override public void seekToPrevious(){if(service.remoteMode||service.sharedMode())service.remoteCommand("previous",null);else super.seekToPrevious();}
+    @Override public void seekTo(long position){if(service.remoteMode||service.sharedMode())service.seekSelected(position);else super.seekTo(position);}
+    @Override public void seekTo(int index,long position){if(service.remoteMode||service.sharedMode())service.seekSelected(position);else super.seekTo(index,position);}
     @Override public long getCurrentPosition(){return service.remoteMode?service.selectedPosition():super.getCurrentPosition();}
     @Override public long getDuration(){return service.remoteMode?service.selectedDuration():super.getDuration();}
     @Override public long getBufferedPosition(){return service.remoteMode?getCurrentPosition():super.getBufferedPosition();}

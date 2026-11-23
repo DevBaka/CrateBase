@@ -36,7 +36,7 @@ public sealed class FileWaveformCache : IWaveformCache
             }
 
             var count = reader.ReadInt32();
-            if(count<=0||count>8192||stream.Length!=8L+count*12L) return null;
+            if(count<=0||count>200000||stream.Length!=8L+count*12L) return null;
             var columns = new WaveformColumn[count];
             for (var i = 0; i < count; i++)
             {
@@ -57,7 +57,7 @@ public sealed class FileWaveformCache : IWaveformCache
     public async Task SaveAsync(Track track, WaveformData data, CancellationToken ct = default)
     {
         var path = GetCachePath(track);
-        if(data.Origin!=WaveformOrigin.GeneratedRgb||data.Columns.Count is <=0 or >8192) throw new ArgumentException("Nur generierte RGB-Peaks gehören in den Cratebase-Cache.");
+        if(data.Origin!=WaveformOrigin.GeneratedRgb||data.Columns.Count is <=0 or >200000) throw new ArgumentException("Nur generierte RGB-Peaks gehören in den Cratebase-Cache.");
         var temporary=path+"."+Guid.NewGuid().ToString("N")+".tmp";
         try
         {

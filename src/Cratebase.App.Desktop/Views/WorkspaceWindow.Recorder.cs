@@ -11,7 +11,7 @@ public sealed partial class WorkspaceWindow
         if(_artworkWindow!=null){_artworkWindow.Activate();return Task.CompletedTask;}
         var data=Environment.GetEnvironmentVariable("CRATEBASE_DATA_DIR")??Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"Cratebase");
         var ffmpeg=_settings.RecorderFfmpegPath??Path.Combine(data,"tools","ffmpeg.exe");if(!File.Exists(ffmpeg))ffmpeg="ffmpeg";
-        _artworkWindow=new(data,ffmpeg,tracklist:_recorder.TracklistPreview);_artworkWindow.Closed+=(_,_)=>_artworkWindow=null;_artworkWindow.Show(this);return Task.CompletedTask;
+        _artworkWindow=new(data,ffmpeg,tracklist:_recorder.TracklistPreview,pauseLibrary:()=>{_planningView?.StopPreview();_player.PauseCommand.Execute(null);});_artworkWindow.Closed+=(_,_)=>_artworkWindow=null;_artworkWindow.Show(this);return Task.CompletedTask;
     }
     private Task OpenHistoryAnalysisAsync()
     {
