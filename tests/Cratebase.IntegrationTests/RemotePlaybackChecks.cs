@@ -42,6 +42,13 @@ internal static class RemotePlaybackChecks
         player.PauseCommand.Execute(null);player.NextCommand.Execute(null);player.SeekToMilliseconds(60000);Dispatcher.UIThread.RunJobs();
         Check(roomCommands.Contains("pause")&&roomCommands.Contains("next")&&roomCommands.Contains("seek"),"Desktop transport controls are routed back into the listening room");
         Pump(bridge.FollowRoomAsync(null,null,0,false,null,default));Check(!player.FollowingRoom&&audio.State==PlaybackState.Stopped,"Leaving host-room output releases the desktop player");
+        Pump(player.RestorePlaybackAsync(queue[1],queue,67500,false));
+        Check(audio.State!=PlaybackState.Playing&&player.CurrentTrack?.Id==queue[1].Id&&Math.Abs(player.VisualPositionMs-67500)<1,"Paused restart retains track and bookmark without starting audio");
+        player.PlayCommand.Execute(null);Dispatcher.UIThread.RunJobs();
+        Check(audio.State==PlaybackState.Playing&&audio.Position.TotalMilliseconds==67500,"Play after a paused restart seeks to the saved bookmark");
+        Pump(player.RestorePlaybackAsync(queue[0],queue,42000,true));
+        Check(audio.State==PlaybackState.Playing&&audio.Position.TotalMilliseconds==42000,"Playing restart resumes the saved source position");
+        Pump(player.NextCommand.ExecuteAsync(null));Check(player.CurrentTrack?.Id==queue[1].Id,"Restored queue continues with its next track");
         var original=new Track{LibraryRootId=root.Id,RelativePath="original.wav",Title="Fight For Freedom (Original Mix)",Artist="Acor",DurationMs=338000,Bpm=155,MusicalKey="8m"};
         var duplicate=new Track{LibraryRootId=root.Id,RelativePath="copy.wav",Title=" Fight For Freedom (Original Mix) ",Artist="ACOR",DurationMs=338500,Bpm=154.99,MusicalKey="11d"};
         var remix=new Track{LibraryRootId=root.Id,RelativePath="remix.wav",Title="Fight For Freedom (Different Remix)",Artist="Acor",DurationMs=338000};

@@ -14,5 +14,5 @@ $payload=[IO.Path]::GetFullPath((Join-Path $package 'payload'))
 $files=@(Get-ChildItem -LiteralPath $payload -File -Recurse|ForEach-Object{@{path=$_.FullName.Substring($payload.Length+1).Replace('\','/');sha256=(Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash}})
 @{build=$build;files=$files}|ConvertTo-Json -Depth 5|Set-Content -LiteralPath (Join-Path $payload 'manifest.json') -Encoding UTF8
 Copy-Item -LiteralPath (Join-Path $repo 'docs\Installation.md') -Destination (Join-Path $package 'Installation.txt')
-$zip=$package+'.zip';Compress-Archive -LiteralPath $package -DestinationPath $zip
+$zip=$package+'.zip';Compress-Archive -LiteralPath $package -DestinationPath $zip -CompressionLevel Fastest
 Write-Output "Installationspaket: $zip"

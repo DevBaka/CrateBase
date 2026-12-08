@@ -34,3 +34,18 @@ public interface IAudioPlayer : IDisposable
     void Stop();
     void Seek(TimeSpan position);
 }
+
+/// <summary>Optional native start offset, applied before decoding starts.</summary>
+public interface IPositionedAudioPlayer
+{
+    void LoadAt(string absoluteFilePath,TimeSpan position);
+}
+public interface IContinuousRoomAudioPlayer
+{
+    double? RoomPresentationPositionMs=>null;
+    void SetRoomContinuation(string? path,double endMs,double currentMs,double nextMs,DateTime serverUtc){}
+    bool ContinuousRoomAvailable{get;}
+    void UpdateRoomSource(string path,double positionMs,DateTime serverUtc,bool playing,bool discontinuity=false);
+}
+
+public interface IVisualAudioClock { double VisualPositionMs {get;} }

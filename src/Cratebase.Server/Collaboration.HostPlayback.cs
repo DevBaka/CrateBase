@@ -6,16 +6,36 @@ namespace Cratebase.Server;
 public sealed partial class Collaboration
 {
     private long? HostRoomRoot;
-    internal async Task<(Track? Track,string? Path,CollabRoomState State)?> ReadHostRoom(StreamCache cache,ServerSettings settings,CancellationToken ct)
+    private async Task<RoomAudioContinuation?> AudioContinuation(CollabGrant grant,CollabRoomState response,CancellationToken ct)
+    {
+        if(response.Mix is {} pending&&response.PositionMs<pending.Markers.StartMs)
+        {
+            await roomGate.WaitAsync(ct);try
+            {if(rooms.TryGetValue(grant.RootId,out var room)&&room.MixJob?.IsCompletedSuccessfully==true&&room.MixJob.Result.Info.Key==pending.Key)return new(room.MixJob.Result.File,pending.Markers.StartMs,pending.Markers.StartMs);}
+            finally{roomGate.Release();}
+        }
+        if(response.Track==null||response.Index<0||response.Index+1>=response.Queue.Length)return null;
+        try
+        {
+            var next=await ListeningTrack(response.Queue[response.Index+1].TrackId,grant,await AccessScopeAsync(grant,ct),ct);
+            var root=(await roots.GetAllAsync(ct)).FirstOrDefault(r=>r.Id==next.LibraryRootId);if(root==null)return null;
+            var path=LibraryServer.ContainedPath(root.Path,next.RelativePath);if(!File.Exists(path))return null;
+            var mix=response.Mix;var position=mix==null?0:mix.Markers.IncomingMs+(mix.Markers.EndMs-mix.Markers.StartMs)*mix.Tempo;
+            return new(path,response.Track.DurationMs,position);
+        }
+        catch(KeyNotFoundException){return null;}
+    }
+    internal async Task<(Track? Track,string? Path,CollabRoomState State,RoomAudioContinuation? Continuation)?> ReadHostRoom(StreamCache cache,ServerSettings settings,CancellationToken ct)
     {
         if(!settings.AllowHostRoomPlayback||HostRoomRoot is not {} root)return null;
         await RenewSessionSourcesAsync(root,ct);
         var state=await ReadAsync(ct);var grant=state.Grants.FirstOrDefault(g=>g.RootId==root&&g.ExpiresUtc>DateTime.UtcNow&&g.Rights.Stream&&g.Rights.ListenTogether);
         if(grant==null)grant=await NativeGrant(ct,root);
         var response=await LocalRoom(grant,null,cache,settings,ct);var track=response.Track==null?null:await tracks.GetByIdAsync(response.Track.Id,ct);
+        if(track!=null)track=await RoomDuration(track,settings,ct);
         string? path=null;if(track!=null){var rootsList=await roots.GetAllAsync(ct);path=LibraryServer.ContainedPath(rootsList.First(r=>r.Id==track.LibraryRootId).Path,track.RelativePath);}
-        await roomGate.WaitAsync(ct);try{if(response.Mix!=null&&rooms.TryGetValue(root,out var room)&&room.MixJob?.IsCompletedSuccessfully==true)path=room.MixJob.Result.File;}finally{roomGate.Release();}
-        return (track,path,response);
+        await roomGate.WaitAsync(ct);try{if(response.Mix!=null&&response.PositionMs>=response.Mix.Markers.StartMs&&rooms.TryGetValue(root,out var room)&&room.MixJob?.IsCompletedSuccessfully==true)path=room.MixJob.Result.File;}finally{roomGate.Release();}
+        return (track,path,response,await AudioContinuation(grant,response,ct));
     }
     internal async Task ControlHostRoom(RemotePlaybackCommand input,StreamCache cache,ServerSettings settings,CancellationToken ct)
     {

@@ -26,7 +26,18 @@ public sealed partial class WorkspaceWindow
         // Web/mobile startup must not depend on optional peer-to-peer initialization.
         if(_serverSettings.Enabled&&_server!=null)
         {
-            try{await _server.StartAsync(_serverSettings);_serverStartupError=null;}
+            try{
+                await _server.StartAsync(_serverSettings);_serverStartupError=null;
+                if(_server.Collaboration is {} listening){
+                    listening.SetPublicPresence(await _state.ReadAsync("listening-public-v1")!="false");
+                    if((_serverSettings.AllowHostRoomPlayback||await _state.ReadAsync("listening-shared-v1")=="true")&&await _state.ReadAsync("listening-shared-v1")!="false"&&(await _server.ReadAudioDevicesAsync()).SelectedId==null){
+                        var pref=await DesktopAutomixPreference.ReadAsync(_state);
+                        var rooms=await listening.ListeningRoomsAsync();
+                        var room=rooms.FirstOrDefault(r=>r.RootId==pref.Root)??rooms.FirstOrDefault();
+                        if(room!=null)await _server.SelectAudioDeviceAsync(new("desktop",room.RootId));
+                    }
+                }
+            }
             catch(Exception ex){_serverStartupError="Serverstart fehlgeschlagen: "+ex.Message;Status(_serverStartupError);}
         }
         _server?.StartPeerSynchronization();
@@ -47,7 +58,7 @@ public sealed partial class WorkspaceWindow
                     if(_closing)return;
                     // Queue objects survive list navigation; refresh the loaded track's flags explicitly.
                     if(_player.CurrentTrack is {} loaded&&await _tracks.GetByIdAsync(loaded.Id) is {} updated)
-                    {loaded.ClubReady=updated.ClubReady;loaded.Extended=updated.Extended;loaded.Intro=updated.Intro;loaded.Trash=updated.Trash;loaded.Banger=updated.Banger;loaded.Chill=updated.Chill;loaded.Ok=updated.Ok;loaded.Melodic=updated.Melodic;loaded.Abriss=updated.Abriss;loaded.Kinky=updated.Kinky;loaded.GoodVibes=updated.GoodVibes;loaded.Depressed=updated.Depressed;loaded.RemixBootleg=updated.RemixBootleg;loaded.Party=updated.Party;loaded.Classic=updated.Classic;loaded.Dark=updated.Dark;loaded.Uplifting=updated.Uplifting;loaded.Oldschool=updated.Oldschool;}
+                    {loaded.ClubReady=updated.ClubReady;loaded.Extended=updated.Extended;loaded.Intro=updated.Intro;loaded.Trash=updated.Trash;loaded.Banger=updated.Banger;loaded.Chill=updated.Chill;loaded.Ok=updated.Ok;loaded.Melodic=updated.Melodic;loaded.Abriss=updated.Abriss;loaded.Kinky=updated.Kinky;loaded.GoodVibes=updated.GoodVibes;loaded.Depressed=updated.Depressed;loaded.RemixBootleg=updated.RemixBootleg;loaded.Party=updated.Party;loaded.Classic=updated.Classic;loaded.Dark=updated.Dark;loaded.Uplifting=updated.Uplifting;loaded.Oldschool=updated.Oldschool; loaded.Love=updated.Love; loaded.Sadlove=updated.Sadlove; loaded.Funny=updated.Funny; loaded.Custom1=updated.Custom1; loaded.Custom2=updated.Custom2; loaded.Custom3=updated.Custom3; loaded.Custom4=updated.Custom4; loaded.Custom5=updated.Custom5; loaded.Custom6=updated.Custom6; loaded.Happylove=updated.Happylove; loaded.Remixrap=updated.Remixrap; loaded.Remixmetal=updated.Remixmetal; loaded.Remixpop=updated.Remixpop; loaded.Remixothers=updated.Remixothers; loaded.Remixschlager=updated.Remixschlager;}
                     await ReloadBrowsers();await RefreshLists();await RefreshClub();Status("Änderungen aus Web, Handy oder Collab übernommen.");
                 }
                 catch(OperationCanceledException){}

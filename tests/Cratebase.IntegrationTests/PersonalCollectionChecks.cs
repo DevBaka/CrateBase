@@ -12,6 +12,7 @@ internal static class PersonalCollectionChecks
         await query.SetFlagAsync([foreign],"banger",true);await query.SetFlagAsync([own],"dark",true);await query.RecordPersonalFlagAsync([own],"dark",true);
         var request=new TrackQuery(new(LibraryTargetKind.PersonalCollection,"Persönlich"));var result=await query.QueryAsync(request);
         Check(result.Count==1&&result[0].Id==own&&result[0].Dark,"Personal collection contains own tag actions and excludes other authors' effective tags");
+        Check((await query.QueryAsync(request with{Filters=[new("club",MetadataOperator.Equals,"false")]})).Count==1,"An unset personal flag is false even before a content hash exists");
         await query.SetFlagAsync([own],"dark",false);result=await query.QueryAsync(request with{Filters=[new("dark",MetadataOperator.Equals,"true")]});
         Check(result.Count==1&&result[0].Dark,"Personal collection projects own tags even if a shared/library tag changes later");
         var copy=await tracks.UpsertAsync(new(){LibraryRootId=root.Id,RelativePath="copy.wav",Title="Copy"});await tracks.SetContentHashAsync([own,copy],new string('A',64));await tracks.SetFileAvailabilityAsync(own,false);

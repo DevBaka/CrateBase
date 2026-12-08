@@ -38,7 +38,7 @@ public sealed class SyncPreview
 }
 
 /// <summary>Three-way merge. Import and confirmed export are distinct checkpoints.</summary>
-public sealed class CollectionSync(ITrackRepository tracks, ILibraryRootRepository roots, IPlaylistRepository playlists, IWorkspaceStateStore store, IWorkspaceCheckpoint checkpoint)
+public sealed class CollectionSync(ITrackRepository tracks, ILibraryRootRepository roots, IPlaylistRepository playlists, IWorkspaceStateStore store, IWorkspaceCheckpoint checkpoint,ILibraryQuery? libraryQuery=null)
 {
     private const string StateKey = "traktor-sync-v1";
     private SyncState _known = new();
@@ -438,6 +438,7 @@ public sealed class CollectionSync(ITrackRepository tracks, ILibraryRootReposito
             return new XElement("SUBNODES",new XAttribute("COUNT",children.Length),children);
         }
         var document = new XDocument(new XElement("NML",new XAttribute("VERSION","19"),new XElement("HEAD",new XAttribute("PROGRAM","Traktor - Native Instruments")),new XElement("MUSICFOLDERS"),collection,new XElement("SETS",new XAttribute("ENTRIES",0)),new XElement("PLAYLISTS",new XElement("NODE",new XAttribute("TYPE","FOLDER"),new XAttribute("NAME","$ROOT"),Subnodes("",new())))));
+        if(!clubOnly&&libraryQuery!=null)TaggedTraktorPlaylists.Merge(document,await new TaggedTraktorPlaylists(libraryQuery,roots,store).BuildAsync(ct));
         var temporary = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
         try { await Task.Run(() => document.Save(temporary),ct); ct.ThrowIfCancellationRequested(); File.Move(temporary,path,true); }
         finally { if(File.Exists(temporary)) File.Delete(temporary); }

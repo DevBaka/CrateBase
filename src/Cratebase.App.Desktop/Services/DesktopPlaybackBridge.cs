@@ -7,8 +7,13 @@ namespace Cratebase.App.Desktop.Services;
 
 public sealed class DesktopPlaybackBridge(WorkspacePlayer player):IRemotePlayback
 {
+    public async Task FollowRoomClockAsync(Track? track,string? playbackPath,double positionMs,DateTime serverUtc,string? sessionKey,bool playing,Func<RemotePlaybackCommand,CancellationToken,Task>? control,CancellationToken ct,RoomAudioContinuation? continuation=null)
+    {ct.ThrowIfCancellationRequested();await Dispatcher.UIThread.InvokeAsync(()=>player.FollowRoom(track,playbackPath,positionMs,playing,control==null?null:(action,position)=>control(new(action,position==null?null:(long)position),ct),serverUtc,sessionKey,continuation));}
     public async Task FollowRoomAsync(Track? track,string? playbackPath,double positionMs,bool playing,Func<RemotePlaybackCommand,CancellationToken,Task>? control,CancellationToken ct)
     {ct.ThrowIfCancellationRequested();await Dispatcher.UIThread.InvokeAsync(()=>player.FollowRoom(track,playbackPath,positionMs,playing,control==null?null:(action,position)=>control(new(action,position==null?null:(long)position),ct)));}
+    public string? VisualStatus=>Cratebase.Audio.ProcessAudioVisuals.Shared.Error;
+    public bool IsFollowingRoom=>player.FollowingRoom;
+    public AudioVisualFrame ReadVisuals()=>Cratebase.Audio.ProcessAudioVisuals.Shared.Read();
     private readonly SemaphoreSlim _gate=new(1,1);
     public async Task<RemotePlaybackState> ReadAsync(CancellationToken ct)
     {
@@ -16,7 +21,7 @@ public sealed class DesktopPlaybackBridge(WorkspacePlayer player):IRemotePlaybac
         return await Dispatcher.UIThread.InvokeAsync(()=>
         {
             var start=Math.Min(Math.Max(0,player.QueueIndex-25),Math.Max(0,player.Queue.Count-250));var queue=player.Queue.Skip(start).Take(250).Select(t=>t.Id).ToArray();
-            return new RemotePlaybackState(player.CurrentTrack?.Id,player.PlaybackStatus==PlaybackState.Playing,(long)(player.Position*1000),(long)(player.Duration*1000),player.Volume,queue,player.QueueIndex-start);
+            return new RemotePlaybackState(player.CurrentTrack?.Id,player.PlaybackStatus==PlaybackState.Playing,(long)player.VisualPositionMs,(long)(player.Duration*1000),player.Volume,queue,player.QueueIndex-start);
         });
     }
     public async Task LoadAsync(IReadOnlyList<Track> queue,int index,long positionMs,bool playing,CancellationToken ct)
@@ -58,3 +63,4 @@ public sealed class DesktopPlaybackBridge(WorkspacePlayer player):IRemotePlaybac
         });}finally{_gate.Release();}
     }
 }
+

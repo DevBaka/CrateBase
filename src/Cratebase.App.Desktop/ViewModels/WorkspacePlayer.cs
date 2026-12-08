@@ -9,6 +9,7 @@ namespace Cratebase.App.Desktop.ViewModels;
 public sealed partial class WorkspacePlayer : ObservableObject, IDisposable
 {
     private readonly IAudioPlayer _audio;
+    public double VisualPositionMs=>pendingResumePosition is {} savedPosition?savedPosition:_audio is IVisualAudioClock visual?visual.VisualPositionMs:Position*1000;
     private readonly ILibraryRootRepository _roots;
     private readonly IWaveformGenerator _generator;
     private readonly IWaveformCache _cache;
@@ -33,6 +34,7 @@ public sealed partial class WorkspacePlayer : ObservableObject, IDisposable
     }
     private CancellationTokenSource? _waveformRequest;
     public Track? CurrentTrack { get; private set; }
+    public Task<WaveformData?> TryLoadTraktorWaveformAsync(Track track,CancellationToken ct=default)=>_stripes.TryLoadAsync(track,ct);
     [ObservableProperty] public partial PlaybackState PlaybackStatus { get; set; }
     public bool CanNext => _continuation!=null||FollowingRoom||_queueIndex>=0&&_queueIndex<_queue.Count-1;
     public bool CanPrevious => FollowingRoom||_queueIndex>0;
@@ -40,8 +42,9 @@ public sealed partial class WorkspacePlayer : ObservableObject, IDisposable
     public event Action<Track>? AvailabilityChanged;
     [ObservableProperty] public partial string Title { get; set; } = "Track zum Vorhören doppelklicken";
     [ObservableProperty] public partial string Artist { get; set; } = "";
-    [ObservableProperty] public partial double Position { get; set; }
-    [ObservableProperty] public partial double Duration { get; set; }
+    [ObservableProperty,NotifyPropertyChangedFor(nameof(Time),nameof(Progress))] public partial double Position { get; set; }
+    [ObservableProperty,NotifyPropertyChangedFor(nameof(Time),nameof(Progress))] public partial double Duration { get; set; }
+    private readonly DispatcherTimer roomClock=new(){Interval=TimeSpan.FromMilliseconds(16)};
     [ObservableProperty] public partial double Volume { get; set; } = 80;
     [ObservableProperty] public partial WaveformData? Waveform { get; set; }
     [ObservableProperty] public partial bool IsWaveformLoading { get; set; }
@@ -54,10 +57,13 @@ public sealed partial class WorkspacePlayer : ObservableObject, IDisposable
         _tracks=tracks;
         audio.Volume=.8f;
         audio.PositionChanged += PositionChanged; audio.PlaybackEnded += PlaybackEnded;
+        roomClock.Tick+=(_,_)=>UpdateRoomClock();roomClock.Start();
     }
-    private void PositionChanged(object? sender,EventArgs e) => Dispatcher.UIThread.Post(() => { PlaybackStatus=_audio.State; Position=_audio.Position.TotalSeconds; Duration=_audio.Duration.TotalSeconds; OnPropertyChanged(nameof(Time)); OnPropertyChanged(nameof(Progress)); });
+    private void PositionChanged(object? sender,EventArgs e) => Dispatcher.UIThread.Post(() => { PlaybackStatus=_audio.State;if(FollowingRoom)return; Position=pendingResumePosition/1000d??_audio.Position.TotalSeconds; Duration=_audio.Duration.TotalSeconds>0?_audio.Duration.TotalSeconds:(CurrentTrack?.DurationMs??0)/1000d; });
     private void PlaybackEnded(object? sender,EventArgs e) => Dispatcher.UIThread.Post(() => {PlaybackStatus=_audio.State;if(!FollowingRoom)NextCommand.Execute(null);});
-    partial void OnVolumeChanged(double value) => _audio.Volume=(float)(value/100);
+    private double studioGain=1;
+    public void SetStudioGain(double gain){studioGain=Math.Clamp(gain,0,1);_audio.Volume=(float)(Volume/100*studioGain);}
+    partial void OnVolumeChanged(double value) => _audio.Volume=(float)(value/100*studioGain);
     public async Task PlayAsync(Track track,IReadOnlyList<Track> queue)
     {
         if(roomControl!=null){await roomControl("leave",null);roomControl=null;roomPath=null;}
@@ -76,7 +82,9 @@ public sealed partial class WorkspacePlayer : ObservableObject, IDisposable
         track.MissingSinceUtc=missing;
         AvailabilityChanged?.Invoke(track);
     }
-    private async Task PlayQueueAsync(Track[] queue,int start,int direction,Track? previous=null)
+    private long? pendingResumePosition;
+    public Task RestorePlaybackAsync(Track track,IReadOnlyList<Track> queue,long position,bool playing)=>PlayQueueAsync(queue.ToArray(),queue.ToList().FindIndex(t=>t.Id==track.Id),1,autoPlay:playing,resumeMs:position,reportStart:false);
+    private async Task PlayQueueAsync(Track[] queue,int start,int direction,Track? previous=null,bool autoPlay=true,long resumeMs=0,bool reportStart=true)
     {
         _waveformRequest?.Cancel();
         using var request=new CancellationTokenSource(); _waveformRequest=request;
@@ -99,7 +107,7 @@ public sealed partial class WorkspacePlayer : ObservableObject, IDisposable
                     // Probe actual read access as well as existence; do not alter the source file.
                     await Task.Run(()=> {using var stream=new FileStream(candidatePath,FileMode.Open,FileAccess.Read,FileShare.ReadWrite|FileShare.Delete);},request.Token).WaitAsync(request.Token);
                     request.Token.ThrowIfCancellationRequested();
-                    _audio.Load(candidatePath);_audio.Play();
+                    var positioned=_audio as IPositionedAudioPlayer;if(resumeMs>0&&positioned!=null)positioned.LoadAt(candidatePath,TimeSpan.FromMilliseconds(resumeMs));else _audio.Load(candidatePath);pendingResumePosition=null;if(autoPlay){_audio.Play();if(resumeMs>0&&positioned==null)_audio.Seek(TimeSpan.FromMilliseconds(resumeMs));}else pendingResumePosition=resumeMs;Position=resumeMs/1000d;
                     await SetAvailabilityAsync(candidate,true,request.Token);
                     request.Token.ThrowIfCancellationRequested();
                     track=candidate;path=candidatePath;break;
@@ -117,7 +125,7 @@ public sealed partial class WorkspacePlayer : ObservableObject, IDisposable
                 return;
             }
             request.Token.ThrowIfCancellationRequested();
-            _shufflePlayed.Add(track.Id);CurrentTrack=track; Title=track.DisplayTitle; Artist=track.DisplayArtist; Waveform=null;TrackStarted?.Invoke(track);
+            _shufflePlayed.Add(track.Id);CurrentTrack=track; Title=track.DisplayTitle; Artist=track.DisplayArtist; Waveform=null;if(reportStart)TrackStarted?.Invoke(track);
             PlaybackStatus=_audio.State;
             OnPropertyChanged(nameof(CurrentTrack)); OnPropertyChanged(nameof(CanNext)); OnPropertyChanged(nameof(CanPrevious));
             await LoadTrackWaveformAsync(track,path!,request.Token);
@@ -163,7 +171,7 @@ public sealed partial class WorkspacePlayer : ObservableObject, IDisposable
             if(waveform?.HasData!=true) WaveformStatus="Keine Waveform verfügbar";
     }
     [RelayCommand] private void Toggle() { if(_audio.State==PlaybackState.Playing) Pause(); else Play(); }
-    [RelayCommand] private void Play() { if(FollowingRoom){RoomAction("resume");return;} if(CurrentTrack!=null) _audio.Play(); PlaybackStatus=_audio.State; }
+    [RelayCommand] private void Play() { if(FollowingRoom){RoomAction("resume");return;} if(CurrentTrack!=null){_audio.Play();if(pendingResumePosition is {} position){_audio.Seek(TimeSpan.FromMilliseconds(position));pendingResumePosition=null;}} PlaybackStatus=_audio.State; }
     [RelayCommand] private void Pause() { if(FollowingRoom){RoomAction("pause");return;} _audio.Pause(); PlaybackStatus=_audio.State; }
     [RelayCommand] private void Stop() { if(FollowingRoom)RoomAction("pause"); _waveformRequest?.Cancel();_audio.Stop(); PlaybackStatus=_audio.State; }
     [RelayCommand(AllowConcurrentExecutions=true)] private async Task NextAsync() => await StepAsync(1);
@@ -181,5 +189,5 @@ public sealed partial class WorkspacePlayer : ObservableObject, IDisposable
         }
     }
     [RelayCommand] private void Seek(double fraction) {if(FollowingRoom){RoomAction("seek",Math.Clamp(fraction,0,1)*Duration*1000);return;}_audio.Seek(TimeSpan.FromSeconds(Math.Clamp(fraction,0,1)*Duration));}
-    public void Dispose() { _waveformRequest?.Cancel(); _audio.PositionChanged-=PositionChanged; _audio.PlaybackEnded-=PlaybackEnded; }
+    public void Dispose() { roomClock.Stop();_waveformRequest?.Cancel(); _audio.PositionChanged-=PositionChanged; _audio.PlaybackEnded-=PlaybackEnded; }
 }

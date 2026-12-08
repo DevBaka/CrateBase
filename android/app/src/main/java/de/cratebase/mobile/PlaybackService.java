@@ -45,7 +45,7 @@ public final class PlaybackService extends MediaSessionService {
         return PendingIntent.getService(context,name.hashCode(),intent,PendingIntent.FLAG_UPDATE_CURRENT|PendingIntent.FLAG_IMMUTABLE);
     }
     @Override public void onCreate() {
-        super.onCreate();live=this;api=new Api(this);shared=new SharedListening(this,api,main);outputDevices=new OutputDevices(this,api,main);publicSession=api.settings.getBoolean("publicSession",false);
+        super.onCreate();live=this;api=new Api(this);shared=new SharedListening(this,api,main);outputDevices=new OutputDevices(this,api,main);publicSession=api.settings.getBoolean("publicSession",true);
         OkHttpDataSource.Factory data=new OkHttpDataSource.Factory(api.http).setDefaultRequestProperties(Collections.emptyMap());
         // Resolve a fresh key for each network request, including requests after a key rotation.
         androidx.media3.datasource.DataSource.Factory authorized=()->new androidx.media3.datasource.DefaultDataSource.Factory(this,()-> {
@@ -83,7 +83,7 @@ public final class PlaybackService extends MediaSessionService {
                 else{status="Keine erreichbaren Tracks. Verbindung oder Server prüfen.";publish();}
             }
         });
-        if(!remoteMode)restoreResume();else refreshRemote();
+        if(!remoteMode&&api.configured()&&api.settings.getBoolean("sharedListening",true))shared.joinFromDevice();else if(!remoteMode)restoreResume();else refreshRemote();
         main.post(poll);
     }
     private boolean refreshing;
@@ -186,6 +186,7 @@ public final class PlaybackService extends MediaSessionService {
         }
         if(androidx.core.app.NotificationManagerCompat.from(this).areNotificationsEnabled())nm.notify(42,b.build());
     }
+    void sharedStateChanged(){sessionPlayer.changed();}
     @Override public MediaSession onGetSession(MediaSession.ControllerInfo controller){return session;}
     public boolean selectedPlaying(){if(sharedMode())return shared.playing();return remoteMode?remoteConnected&&remoteState.optBoolean("playing"):player!=null&&player.isPlaying();}
     public long selectedDuration(){if(sharedMode())return shared.duration();return remoteMode?remoteState.optLong("durationMs"):player.getDuration();}

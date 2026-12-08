@@ -2,7 +2,7 @@ using Cratebase.Core.Models;
 using System.Text.Json;
 using Microsoft.AspNetCore.Http;
 namespace Cratebase.Server;
-public sealed record NativeListeningPlay(long TrackId,TrackQuery Query,string Mode="dj");
+public sealed record NativeListeningPlay(long TrackId,TrackQuery Query,string Mode="dj",string? MixStyle=null,long? ResolvedFromId=null);
 public sealed partial class Collaboration
 {
     private CollabGrant? nativeRoomGrant,nativeLibraryGrant;
@@ -36,15 +36,34 @@ public sealed partial class Collaboration
     {
         var grant=await NativeGrant(ct,selectedRoot);var library=nativeLibraryGrant!;
         if(input.Mode is not("dj" or "order" or "shuffle"))throw new ArgumentException("Ungültiger Hörmodus.");
+        if(input.MixStyle!=null&&input.MixStyle is not("genre" or "short" or "smooth" or "off"))throw new ArgumentException("Ungültiger Automix-Stil.");
         var options=JsonSerializer.Serialize(new{sort=input.Query.Sort,descending=input.Query.Descending,searchField=input.Query.SearchField,filters=input.Query.Filters});
         var validated=BrowserQuery(input.Query,options);
-        if(!await query.MatchesAsync(validated,input.TrackId,ct))throw new ArgumentException("Track entspricht nicht Quelle, Suche oder Filtern.");
+        var selectedId=input.ResolvedFromId??input.TrackId;
+        if(!await query.MatchesAsync(validated,selectedId,ct))throw new ArgumentException("Track entspricht nicht Quelle, Suche oder Filtern.");
+        if(input.ResolvedFromId is {} originalId)
+        {
+            var original=await tracks.GetByIdAsync(originalId,ct)??throw new ArgumentException("Originaleintrag fehlt.");
+            var recovered=await new MissingTrackVersionResolver(query,roots).FindAsync(original,validated,ct,true);
+            if(recovered.Track?.Id!=input.TrackId)throw new ArgumentException("Wiedergefundene Audioversion hat sich geändert; erneut auswählen.");
+        }
+        else
+        {
+            var selected=await tracks.GetByIdAsync(selectedId,ct)??throw new ArgumentException("Ausgewählter Eintrag fehlt.");
+            var selectedFileRoot=(await roots.GetAllAsync(ct)).FirstOrDefault(r=>r.Id==selected.LibraryRootId);
+            if(selectedFileRoot==null||!File.Exists(LibraryServer.ContainedPath(selectedFileRoot.Path,selected.RelativePath)))
+            {
+                var recovered=await new MissingTrackVersionResolver(query,roots).FindAsync(selected,validated,ct,true);
+                if(recovered.Track==null)throw new ArgumentException("Ausgewählte Datei nicht erreichbar. "+recovered.Message);
+                input=input with{TrackId=recovered.Track.Id,ResolvedFromId=selectedId};
+            }
+        }
         await PrepareWebRoomTrackAsync(library,grant,input.TrackId,ct);
-        var origin=new RoomSource(library.Id,0,input.Query.Search??"",input.TrackId,options){NativeSource=input.Query.Source,Label=input.Query.Source.Name};
+        var origin=new RoomSource(library.Id,0,input.Query.Search??"",selectedId,options){NativeSource=input.Query.Source,Label=input.Query.Source.Name};origin.Played.Add(selectedId);
         for(var retry=0;;retry++)
         {
             var current=await LocalRoom(grant,null,cache,settings,ct);
-            try{return await LocalRoom(grant,new("play",current.Revision,Guid.NewGuid(),input.TrackId,PlaybackMode:input.Mode),cache,settings,ct,origin);}catch(SharedEditConflictException) when(retry<3){}
+            try{return await LocalRoom(grant,new("play",current.Revision,Guid.NewGuid(),input.TrackId,PlaybackMode:input.Mode,MixStyle:input.MixStyle),cache,settings,ct,origin);}catch(SharedEditConflictException) when(retry<3){}
         }
     }
     public async Task<string> NativeMixFileAsync(string key,CancellationToken ct,long? selectedRoot=null)
@@ -54,6 +73,8 @@ public sealed partial class Collaboration
         finally{roomGate.Release();}
     }
     public async Task<CollabGrant> NativePresenceGrantAsync(CancellationToken ct)=>await NativeGrant(ct);
+    internal async Task NativeRadioAsync(HttpContext context,string key,long? root,StreamCache cache,ServerSettings settings)
+        =>await HandleRadioAsync(context,await NativeGrant(context.RequestAborted,root),cache,settings,key);
     internal async Task NativeToolsAsync(HttpContext context,ServerSettings settings)
     {await NativeGrant(context.RequestAborted);await HandleTrackToolsAsync(context,nativeLibraryGrant!,await AccessScopeAsync(nativeLibraryGrant!,context.RequestAborted),settings,()=>{});}
     internal async Task NativePresenceAsync(HttpContext context)=>await HandlePresenceAsync(context,await NativeGrant(context.RequestAborted));

@@ -4,8 +4,8 @@ namespace Cratebase.Server;
 public sealed partial class LibraryServer
 {
     public Task<CollabRoomState> ReadListeningRoomAsync(long root,CollabRoomCommand? command=null,CancellationToken ct=default)=>Collaboration!.NativeRoomAsync(_cache,activeSettings??throw new InvalidOperationException("Server starten."),command,ct,root);
-    public async Task PlayListeningSourceAsync(long id,Cratebase.Core.Models.TrackQuery query,CancellationToken ct=default)
-    {var settings=activeSettings??throw new InvalidOperationException("Server starten.");var root=Collaboration!.DesktopRoomRoot;var room=await Collaboration.NativeRoomAsync(_cache,settings,null,ct,root);await Collaboration.NativePlayAsync(new(id,query,room.PlaybackMode=="off"?"order":room.PlaybackMode),_cache,settings,ct,root);}
+    public async Task PlayListeningSourceAsync(long id,Cratebase.Core.Models.TrackQuery query,CancellationToken ct=default,long? resolvedFromId=null)
+    {var settings=activeSettings??throw new InvalidOperationException("Server starten.");var root=Collaboration!.DesktopRoomRoot;var room=await Collaboration.NativeRoomAsync(_cache,settings,null,ct,root);await Collaboration.NativePlayAsync(new(id,query,room.PlaybackMode=="off"?"order":room.PlaybackMode,ResolvedFromId:resolvedFromId),_cache,settings,ct,root);}
     public Task<System.Text.Json.JsonElement> ListeningLinkAsync(long root,string? url=null,bool cancel=false,CancellationToken ct=default)=>Collaboration!.DesktopLinkAsync(root,url,cancel,_cache,activeSettings??throw new InvalidOperationException("Server starten."),()=>Notify(),ct);
     private void MapNativeListening(WebApplication app,ServerSettings settings)
     {
@@ -19,6 +19,7 @@ public sealed partial class LibraryServer
         app.MapPost("/api/listening/play",async(NativeListeningPlay request,long? root,CancellationToken ct)=>await Collaboration!.NativePlayAsync(request with{Query=request.Query with{Source=await ValidateTarget(request.Query.Source,ct)}},_cache,settings,ct,root));
         app.MapGet("/api/listening/mix/{key}",async(string key,int? bitrate,long? root,CancellationToken ct)=>
         {var file=await Collaboration!.NativeMixFileAsync(key,ct,root);var output=await _cache.PrepareAsync(file,bitrate??160,settings,ct);return Results.File(new FileStream(output,FileMode.Open,FileAccess.Read,FileShare.Read|FileShare.Delete,65536,true),"audio/mpeg",enableRangeProcessing:true);});
+        app.MapGet("/api/listening/radio/{key}",async(HttpContext context,string key,long? root)=>await Collaboration!.NativeRadioAsync(context,key,root,_cache,settings));
         app.MapGet("/api/listening/track-tools",async(HttpContext context)=>await Collaboration!.NativeToolsAsync(context,settings));
         app.MapPost("/api/listening/presence",async(HttpContext context)=>await Collaboration!.NativePresenceAsync(context));
     }

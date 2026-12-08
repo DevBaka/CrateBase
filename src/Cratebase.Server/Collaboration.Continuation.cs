@@ -20,7 +20,7 @@ public sealed partial class Collaboration
         if(search?.Length>256)throw new ArgumentException("Suchtext zu lang.");
         var source=await Source(node??from.RootId,await AccessScopeAsync(from,ct),ct);var request=BrowserQuery(new TrackQuery(source,search),options);
         var pool=await Cratebase.Core.Services.AutoShufflePool.BuildAsync(query,request,preferences,ct);var localRoots=(await roots.GetAllAsync(ct)).ToDictionary(r=>r.Id);
-        while(pool.Take() is {} id){var track=await tracks.GetByIdAsync(id,ct);if(track==null||!localRoots.TryGetValue(track.LibraryRootId,out var root)||!File.Exists(LibraryServer.ContainedPath(root.Path,track.RelativePath)))continue;await PrepareWebRoomTrackAsync(from,target,id,ct);var origin=new RoomSource(from.Id,node??from.RootId,search??"",id,options){ShuffleTask=Task.FromResult(pool),Label=source.Name};return(id,origin);}
+        while(pool.Take() is {} id){var track=await tracks.GetByIdAsync(id,ct);if(track==null||!localRoots.TryGetValue(track.LibraryRootId,out var root)||!Cratebase.Analysis.AudioSourceFile.HasData(LibraryServer.ContainedPath(root.Path,track.RelativePath)))continue;await PrepareWebRoomTrackAsync(from,target,id,ct);var origin=new RoomSource(from.Id,node??from.RootId,search??"",id,options){ShuffleTask=Task.FromResult(pool),Label=source.Name};return(id,origin);}
         throw new ArgumentException("Keine passenden erreichbaren Songs in dieser Quelle.");
     }
     private async Task StartRoomShufflePreparationAsync(Room room,CancellationToken ct)
@@ -41,7 +41,7 @@ public sealed partial class Collaboration
         var source=origin.NativeSource??await Source(origin.Node,await AccessScopeAsync(from,ct),ct);
         var request=BrowserQuery(new TrackQuery(source,origin.Search,Limit:200),origin.Options);
         var total=(await query.TotalsAsync(request,ct)).Count;if(total==0){origin.Exhausted=true;return null;}
-        if(room.MixStyle!="off")
+        if(room.Mode=="dj"||compatibleOnly)
         {
             var compatible=await CompatibleSourceTrackAsync(room,target,origin,from,request,ct);
             if(compatible!=null)return compatible;
@@ -51,17 +51,19 @@ public sealed partial class Collaboration
         {
             await StartRoomShufflePreparationAsync(room,ct);if(origin.ShuffleTask==null)return null;var pool=await origin.ShuffleTask.WaitAsync(ct);
             var localRoots=(await roots.GetAllAsync(ct)).ToDictionary(r=>r.Id);
+            var recoveries=0;
             while(pool.Take() is {} id)
             {
                 if(!origin.Played.Add(id))continue;var candidate=await tracks.GetByIdAsync(id,ct);if(candidate==null||PlaybackIdentity.Same(previous,candidate)||!room.Preferences.Matches(candidate)||!await query.ContainsAsync(source,id,ct))continue;
-                if(!localRoots.TryGetValue(candidate.LibraryRootId,out var root)||!File.Exists(LibraryServer.ContainedPath(root.Path,candidate.RelativePath)))continue;
-                await PrepareWebRoomTrackAsync(from,target,id,ct);return candidate;
+                if(!localRoots.TryGetValue(candidate.LibraryRootId,out var root)||!Cratebase.Analysis.AudioSourceFile.HasData(LibraryServer.ContainedPath(root.Path,candidate.RelativePath)))
+                {if(recoveries++>=8)continue;candidate=await RecoverNativeSourceTrackAsync(from,origin,candidate,request,ct);if(candidate==null||PlaybackIdentity.Same(previous,candidate))continue;}
+                await PrepareWebRoomTrackAsync(from,target,candidate.Id,ct);return candidate;
             }
             origin.Exhausted=true;return null;
         }
         // Resolve the start in the same paginated ordering used by the browser.
         if(origin.Offset<0){origin.Offset=total;for(var offset=0;offset<total;offset+=200){var page=(await query.QueryAsync(request with{Offset=offset},ct)).ToArray();var found=Array.FindIndex(page,t=>t.Id==origin.Start);if(found>=0){origin.Offset=offset+found+1;break;}}}
-        var remaining=total;var randomStart=Random.Shared.Next(total);
+        var remaining=total;var randomStart=Random.Shared.Next(total);var recoveryAttempts=0;
         while(remaining-->0)
         {
             var offset=room.Mode=="shuffle"?(randomStart+total-remaining-1)%total:origin.Offset++;
@@ -69,7 +71,8 @@ public sealed partial class Collaboration
             var candidate=(await query.QueryAsync(request with{Offset=offset,Limit=1},ct)).FirstOrDefault();
             if(candidate==null||!origin.Played.Add(candidate.Id)||PlaybackIdentity.Same(previous,candidate)||!room.Preferences.Matches(candidate))continue;
             var root=(await roots.GetAllAsync(ct)).FirstOrDefault(r=>r.Id==candidate.LibraryRootId);
-            if(root==null||!File.Exists(LibraryServer.ContainedPath(root.Path,candidate.RelativePath)))continue;
+            if(root==null||!Cratebase.Analysis.AudioSourceFile.HasData(LibraryServer.ContainedPath(root.Path,candidate.RelativePath)))
+            {if(recoveryAttempts++>=8)continue;candidate=await RecoverNativeSourceTrackAsync(from,origin,candidate,request,ct);if(candidate==null||PlaybackIdentity.Same(previous,candidate))continue;}
             await PrepareWebRoomTrackAsync(from,target,candidate.Id,ct);return candidate;
         }
         origin.Exhausted=true;return null;

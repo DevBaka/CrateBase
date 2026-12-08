@@ -1,11 +1,40 @@
 """Per-user dependency installer; no global Python/PATH or NI data changes."""
-import argparse, hashlib, json, os, shutil, subprocess, sys, uuid
+import argparse, hashlib, io, json, os, shutil, subprocess, sys, uuid, zipfile
+import urllib.request
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 BASE = Path(os.environ['LOCALAPPDATA']) / 'Cratebase'
 LAB = BASE / 'traktor-lab'
 SCRIPTS = ROOT / 'experiments/TraktorLiveStemsLab/scripts'
+
+RUBBERBAND_SHA256 = 'F2D47FC64DBB42F6CC62EDF7933AC4FA89D8F0EF8B9CF97B6AFC263A7FE05644'
+RUBBERBAND_URL = 'https://breakfastquay.com/files/releases/rubberband-4.0.0-gpl-executable-windows.zip'
+
+
+def install_rubberband():
+    folder = BASE / 'tools/rubberband-4.0.0'
+    hashes = {'rubberband.exe': 'D26D81E20F48EA33070E638F58BDEB6A61CE7F0946D8F2629F30441CAA2905D1',
+              'sndfile.dll': '4E3BD2DE8E1485110EAEBEF8E1239471F73D608773831C323BF528E05645655E'}
+    if all((folder / name).is_file() and hashlib.sha256((folder / name).read_bytes()).hexdigest().upper() == digest
+           for name, digest in hashes.items()) and (folder / 'COPYING.txt').is_file():
+        return
+    print('Installiere private Offline-Tempo-Laufzeit (Rubber Band 4.0.0) ...', flush=True)
+    with urllib.request.urlopen(RUBBERBAND_URL, timeout=120) as response:
+        package = response.read(20000001)
+    if len(package) > 20000000 or hashlib.sha256(package).hexdigest().upper() != RUBBERBAND_SHA256:
+        raise RuntimeError('Offline-Tempo-Laufzeit: SHA-256-Pruefung fehlgeschlagen')
+    folder.mkdir(parents=True, exist_ok=True)
+    with zipfile.ZipFile(io.BytesIO(package)) as archive:
+        for name in (*hashes, 'COPYING.txt', 'README.txt'):
+            # Only exact known entries are extracted; no archive-supplied paths.
+            content = archive.read('rubberband-4.0.0-gpl-executable-windows/' + name)
+            temporary = folder / (name + '.' + uuid.uuid4().hex + '.partial')
+            try:
+                temporary.write_bytes(content)
+                temporary.replace(folder / name)
+            finally:
+                temporary.unlink(missing_ok=True)
 
 
 def run(*args, capture=False):
@@ -99,6 +128,8 @@ def main():
         executable = run(python, '-I', '-c', 'import imageio_ffmpeg; print(imageio_ffmpeg.get_ffmpeg_exe())', capture=True)
         (BASE / 'tools').mkdir(exist_ok=True)
         shutil.copy2(executable, BASE / 'tools/ffmpeg.exe')
+    if args.target == 'desktop':
+        install_rubberband()
     if args.target != 'live':
         return
     run(python, SCRIPTS / 'setup_portable_profile.py')

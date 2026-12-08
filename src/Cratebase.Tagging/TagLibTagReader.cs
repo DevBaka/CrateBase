@@ -1,4 +1,5 @@
 using System.Linq;
+using System.Globalization;
 using Cratebase.Core.Abstractions;
 
 namespace Cratebase.Tagging;
@@ -36,7 +37,7 @@ public sealed class TagLibTagReader : ITagReader
                 Year: tag.Year > 0 ? (int)tag.Year : null,
                 GenreRaw: NullIfBlank(tag.FirstGenre),
                 Comment: NullIfBlank(tag.Comment),
-                Bpm: tag.BeatsPerMinute > 0 ? tag.BeatsPerMinute : null,
+                Bpm: ReadBpm(file),
                 MusicalKey: NullIfBlank(tag.InitialKey));
         }
         catch (Exception)
@@ -47,6 +48,19 @@ public sealed class TagLibTagReader : ITagReader
             // lesbar" und legt den Track trotzdem mit Datei-Basisdaten an.
             return null;
         }
+    }
+
+    private static double? ReadBpm(TagLib.File file)
+    {
+        // TagLib's integer convenience property can interpret 124.00 as 12400
+        // under German number formatting. Read the original text as a decimal.
+        string? text=null;
+        if(file.GetTag(TagLib.TagTypes.Id3v2,false) is TagLib.Id3v2.Tag id3)
+            text=TagLib.Id3v2.TextInformationFrame.Get(id3,"TBPM",false)?.Text?.FirstOrDefault();
+        if(string.IsNullOrWhiteSpace(text)&&file.GetTag(TagLib.TagTypes.Xiph,false) is TagLib.Ogg.XiphComment xiph)
+            text=xiph.GetField("BPM").FirstOrDefault();
+        if(!string.IsNullOrWhiteSpace(text)&&double.TryParse(text.Trim().Replace(',','.'),NumberStyles.Float,CultureInfo.InvariantCulture,out var bpm)&&double.IsFinite(bpm)&&bpm is >0 and <=1000)return bpm;
+        var whole=file.Tag.BeatsPerMinute;return whole is >0 and <=1000?whole:null;
     }
 
     private static string? NullIfBlank(string? value) => string.IsNullOrWhiteSpace(value) ? null : value.Trim();

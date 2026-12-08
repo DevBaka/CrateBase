@@ -38,9 +38,9 @@ internal sealed partial class CollabWebHost(Collaboration collaboration,StreamCa
         }
         if(context.Request.Headers["Sec-Fetch-Site"]=="cross-site"){await Error(context,403,"Website-übergreifender Zugriff abgewiesen.");return;}
         if(path=="/"){context.Response.Redirect("/web/");return;}
-        if(HttpMethods.IsGet(context.Request.Method)&&path is "/web" or "/web/" or "/web/app.js" or "/web/automix.js" or "/web/player-tools.js" or "/web/style.css")
+        if(HttpMethods.IsGet(context.Request.Method)&&path is "/web" or "/web/" or "/web/app.js" or "/web/automix.js" or "/web/player-tools.js" or "/web/live-waveforms.js" or "/web/style.css")
         {
-            var name=path.EndsWith("player-tools.js",StringComparison.Ordinal)?"player-tools.js":path.EndsWith("automix.js",StringComparison.Ordinal)?"automix.js":path.EndsWith("app.js",StringComparison.Ordinal)?"app.js":path.EndsWith("style.css",StringComparison.Ordinal)?"style.css":"index.html";
+            var name=path.EndsWith("live-waveforms.js",StringComparison.Ordinal)?"live-waveforms.js":path.EndsWith("player-tools.js",StringComparison.Ordinal)?"player-tools.js":path.EndsWith("automix.js",StringComparison.Ordinal)?"automix.js":path.EndsWith("app.js",StringComparison.Ordinal)?"app.js":path.EndsWith("style.css",StringComparison.Ordinal)?"style.css":"index.html";
             context.Response.ContentType=name.EndsWith(".js",StringComparison.Ordinal)?"text/javascript; charset=utf-8":name.EndsWith(".css",StringComparison.Ordinal)?"text/css; charset=utf-8":"text/html; charset=utf-8";
             context.Response.Headers.CacheControl="no-store";
             var external=Path.Combine(AppContext.BaseDirectory,"Web",name);
@@ -151,7 +151,7 @@ internal sealed partial class CollabWebHost(Collaboration collaboration,StreamCa
             context.Request.Headers.Authorization="Bearer "+session.Keys[request.RoomSource];context.Items["collab-sealed"]=true;context.Request.Path="/api/collab/v1/room";
             await collaboration.HandleAsync(context,cache,settings,revision,changed);changed();return;
         }
-        var allowed=get&&(endpoint is "listening-history" or "track-tools" or "collection-export" or "collection-export/file" or "presence" or "room-link" or "automix" or "catalog" or "metadata" or "tracks" or "room" or "reviews" or "feed"||endpoint.StartsWith("mix-preview/",StringComparison.Ordinal)||endpoint.StartsWith("room-mix/",StringComparison.Ordinal)||endpoint.StartsWith("stream/",StringComparison.Ordinal)||endpoint.StartsWith("file/",StringComparison.Ordinal))||post&&endpoint is "listening-history" or "track-tools" or "collection-export" or "presence" or "room-link" or "room" or "reviews" or "playlists";
+        var allowed=get&&(endpoint is "automix-wave" or "room-radio-clock" or "listening-history" or "track-tools" or "collection-export" or "collection-export/file" or "presence" or "room-link" or "automix" or "catalog" or "metadata" or "tracks" or "room" or "reviews" or "feed"||endpoint.StartsWith("mix-preview/",StringComparison.Ordinal)||endpoint.StartsWith("room-mix/",StringComparison.Ordinal)||endpoint.StartsWith("room-radio/",StringComparison.Ordinal)||endpoint.StartsWith("stream/",StringComparison.Ordinal)||endpoint.StartsWith("file/",StringComparison.Ordinal))||post&&endpoint is "listening-history" or "track-tools" or "collection-export" or "presence" or "room-link" or "room" or "reviews" or "playlists";
         if(!allowed){context.Response.StatusCode=404;return;}
         var index=int.TryParse(context.Request.Query["source"],out var i)?i:0;
         if(session.ExtraSources?.TryGetValue(index,out var extraBinding)==true)
@@ -170,3 +170,4 @@ internal sealed partial class CollabWebHost(Collaboration collaboration,StreamCa
     private sealed record WebRoomShuffle(int FromSource,int RoomSource,long Revision,Guid Operation,long? Node=null,string? Search=null,string? Options=null,ShufflePreferences? Preferences=null);
     private sealed record WebRoomAdd(int FromSource,int RoomSource,long TrackId,string Action,long Revision,Guid Operation,long? Node=null,string? Search=null,string? Options=null);
 }
+

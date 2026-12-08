@@ -11,8 +11,11 @@ public interface ILibraryQuery
     IAsyncEnumerable<SharedLibraryBatch> ReadSharedSnapshotAsync(LibraryTarget source,CancellationToken ct=default)=>throw new NotSupportedException();
     Task<bool> ContainsAsync(LibraryTarget source,long trackId,CancellationToken ct=default)=>throw new NotSupportedException();
     Task<IReadOnlyList<Track>> QueryAsync(TrackQuery query, CancellationToken ct = default);
+    async Task<IReadOnlyList<Track>> DjCandidatesAsync(TrackQuery query,double bpm,IReadOnlyCollection<long> excluded,int limit=2048,CancellationToken ct=default)
+        =>(await QueryAsync(query with{Limit=limit,Offset=0},ct)).Where(t=>!excluded.Contains(t.Id)).OrderBy(t=>Math.Abs((t.Bpm??0)-bpm)).Take(limit).ToArray();
     Task<TrackTotals> TotalsAsync(TrackQuery query, CancellationToken ct = default);
     Task SetClubReadyAsync(IReadOnlyCollection<long> ids, bool value, CancellationToken ct = default);
+    Task<IReadOnlyDictionary<long,IReadOnlySet<string>>> PersonalFlagsAsync(IReadOnlyCollection<long> ids,CancellationToken ct=default)=>Task.FromResult<IReadOnlyDictionary<long,IReadOnlySet<string>>>(new Dictionary<long,IReadOnlySet<string>>());
     Task RecordPersonalFlagAsync(IReadOnlyCollection<long> ids,string field,bool value,CancellationToken ct=default)=>Task.CompletedTask;
     Task SetFlagAsync(IReadOnlyCollection<long> ids,string field,bool value,CancellationToken ct=default);
 }
@@ -23,3 +26,4 @@ public interface ITargetActions
 {
     Task AddAsync(LibraryTarget target, IReadOnlyList<Track> tracks, CopyCollision collision, IProgress<TransferProgress>? progress, CancellationToken ct);
 }
+

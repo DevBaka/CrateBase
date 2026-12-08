@@ -11,14 +11,14 @@ using Cratebase.Tagging;
 
 internal static class CollabWebChecks
 {
-    public static async Task RunAsync(bool serve=false,bool download=false)
+    public static async Task RunAsync(bool visualizer=false,bool tagFeatures=false,bool unreadableAudio=false,bool serve=false,bool download=false,bool radio=false,bool radioMix=false,bool radioSequence=false,string? realSequenceManifest=null,string realSequenceGroup="House",bool realSequencePrepareOnly=false,bool resume=false,bool lateMix=false)
     {
         var dir=Path.Combine(Path.GetTempPath(),"Cratebase-web-"+Guid.NewGuid().ToString("N"));Directory.CreateDirectory(dir);
         var factory=new SqliteConnectionFactory(Path.Combine(dir,"library.db"));DatabaseInitializer.EnsureCreated(factory);
         var tracks=new TrackRepository(factory);var roots=new LibraryRootRepository(factory);var lists=new PlaylistRepository(factory);var query=new LibraryQuery(factory);var state=new WorkspaceStateStore(factory);var favorites=new JsonFavoriteProfileStore(Path.Combine(dir,"favorites.json"));
-        var path=Path.Combine(dir,"public.wav");using(var writer=new BinaryWriter(File.Create(path))){var samples=44100*(serve?45:8);writer.Write("RIFF"u8);writer.Write(36+samples*2);writer.Write("WAVEfmt "u8);writer.Write(16);writer.Write((short)1);writer.Write((short)1);writer.Write(44100);writer.Write(88200);writer.Write((short)2);writer.Write((short)16);writer.Write("data"u8);writer.Write(samples*2);for(var i=0;i<samples;i++)writer.Write((short)(Math.Sin(i*2*Math.PI*440/44100)*100));}
+        var path=Path.Combine(dir,"public.wav");using(var writer=new BinaryWriter(File.Create(path))){var samples=44100*(serve||unreadableAudio?45:8);writer.Write("RIFF"u8);writer.Write(36+samples*2);writer.Write("WAVEfmt "u8);writer.Write(16);writer.Write((short)1);writer.Write((short)1);writer.Write(44100);writer.Write(88200);writer.Write((short)2);writer.Write((short)16);writer.Write("data"u8);writer.Write(samples*2);for(var i=0;i<samples;i++)writer.Write((short)(Math.Sin(i*2*Math.PI*440/44100)*100));}
         var root=await roots.AddOrGetAsync(dir,"Private physical path");
-        var id=await tracks.UpsertAsync(new(){LibraryRootId=root.Id,RelativePath="public.wav",Title="Night Drive",Artist="Test Artist",GenreRaw="Techno",DurationMs=serve?45000:8000,Format="wav",Bpm=128,MusicalKey="8A",FileSizeBytes=new FileInfo(path).Length});
+        var id=await tracks.UpsertAsync(new(){LibraryRootId=root.Id,RelativePath="public.wav",Title="Night Drive",Artist="Test Artist",GenreRaw="Techno",DurationMs=serve||unreadableAudio?45000:8000,Format="wav",Bpm=128,MusicalKey="8A",FileSizeBytes=new FileInfo(path).Length});
         var secretId=await tracks.UpsertAsync(new(){LibraryRootId=root.Id,RelativePath="private.wav",Title="PRIVATE TRACK",DurationMs=8000});
         var actions=new TargetActions(tracks,roots,lists,new TagLibTagReader(),query);
         var hostAudio=new HostPlaybackSpy();
@@ -28,7 +28,7 @@ internal static class CollabWebChecks
         var secondKey=await collab.InviteAsync(collection.RootId,"Second listener",new(true,false,false,true),DateTime.UtcNow.AddHours(1),true,encrypted:true);
         var readonlyKey=await collab.InviteAsync(collection.RootId,"Read only",new(),DateTime.UtcNow.AddHours(1),true,encrypted:true);
         var socket=new TcpListener(IPAddress.Loopback,0);socket.Start();var port=((IPEndPoint)socket.LocalEndpoint).Port;socket.Stop();
-        var settings=new ServerSettings{Port=port,WebEnabled=true,AllowLan=false};await server.StartAsync(settings);var address=new Uri($"http://127.0.0.1:{port}");
+        var settings=new ServerSettings{Port=port,WebEnabled=true,AllowLan=false,AutoStemBeatSync=false,AutoDjCandidateRetry=false};await server.StartAsync(settings);var address=new Uri($"http://127.0.0.1:{port}");
         var invitation=CollabPairing.Encode(new(address.ToString(),key,Encrypted:true));
         if(serve){
             await collab.EnableSharedAsync(collection.RootId,Path.Combine(dir,"shared-copy"));var fixtureGrant=(await collab.ReadAsync()).Grants.Single(g=>g.Label=="Web friend");await collab.UpdateRightsAsync(fixtureGrant.Id,new(true,true,true,true,true,true));settings.AllowHostRoomPlayback=true;settings.AllowListeningDownloads=true;settings.ListeningDownloadFolder=Path.Combine(dir,"downloads");
@@ -43,6 +43,99 @@ internal static class CollabWebChecks
         Check((await first.GetAsync("/web/api/catalog")).StatusCode==HttpStatusCode.Unauthorized,"Anonymous browser cannot browse the shared catalog");
         using(var csrf=new HttpRequestMessage(HttpMethod.Post,"/web/login"){Content=JsonContent.Create(new{invitation})}){csrf.Headers.Add("Origin","https://evil.example");csrf.Headers.Add("X-Cratebase-Web","1");Check((await first.SendAsync(csrf)).StatusCode==HttpStatusCode.Forbidden,"Cross-origin login and CSRF attempts are rejected");}
         await Login(first,key);await Login(second,secondKey);await Login(readOnly,readonlyKey);
+        if(lateMix){await LateMixRoomChecks.RunAsync(first,collab,tracks,lists,root.Id,collection.RootId,playlist.Id,id,path,dir,settings);return;}
+        if(resume){
+            await collab.EnableSharedAsync(collection.RootId,Path.Combine(dir,"resume-shared"));
+            using var owner=Client();owner.DefaultRequestHeaders.Authorization=new("Bearer",settings.AccessKey);
+            var source=new TrackQuery(new(LibraryTargetKind.Playlist,"Resume source",PlaylistId:playlist.Id));
+            var startResume=await owner.PostAsJsonAsync("/api/listening/play?root="+collection.RootId,new NativeListeningPlay(id,source,"order","off"));if(!startResume.IsSuccessStatusCode)throw new Exception(await startResume.Content.ReadAsStringAsync());
+            async Task<CollabRoomState> Command(HttpClient client,string action,double? position=null,string? mode=null){var before=await client.GetFromJsonAsync<CollabRoomState>("/web/api/room");var response=await Post(client,"/web/api/room",new CollabRoomCommand(action,before!.Revision,Guid.NewGuid(),PositionMs:position,PlaybackMode:mode));response.EnsureSuccessStatusCode();return (await response.Content.ReadFromJsonAsync<CollabRoomState>())!;}
+            await Command(first,"seek",2000);await Command(first,"pause");await Command(first,"mode",mode:"shuffle");
+            var before=await first.GetFromJsonAsync<CollabRoomState>("/web/api/room");await server.StopAsync();
+            await using var restarted=new LibraryServer(tracks,roots,lists,query,actions,favorites,Path.Combine(dir,"streams"),new LibraryRevision(factory),playback:hostAudio,collaborationState:state);
+            await restarted.StartAsync(settings);using var resumed=Client();await Login(resumed,key);
+            var after=await resumed.GetFromJsonAsync<CollabRoomState>("/web/api/room");
+            Check(after!.Track?.Id==id&&!after.Playing&&Math.Abs(after.PositionMs-2000)<20&&after.PlaybackMode=="shuffle","Server restart restores paused native track, source position and playback mode");
+            Check(after.Queue.Select(e=>e.Id).SequenceEqual(before!.Queue.Select(e=>e.Id))&&after.HistorySessionId==before.HistorySessionId,"Restart preserves queue identity and listening history");
+            var snapshot=System.Text.Json.JsonDocument.Parse((await state.ReadAsync("room-resume-v1:"+collection.RootId))!);
+            Check(snapshot.RootElement.GetProperty("Source").GetProperty("NativeSource").GetProperty("PlaylistId").GetInt64()==playlist.Id,"Native library source survives with the queue for automatic continuation");
+            await Command(resumed,"resume");await restarted.StopAsync();await Task.Delay(1100);
+            await using var again=new LibraryServer(tracks,roots,lists,query,actions,favorites,Path.Combine(dir,"streams"),new LibraryRevision(factory),playback:hostAudio,collaborationState:state);
+            await again.StartAsync(settings);using var third=Client();await Login(third,key);var restartedPlaying=await third.GetFromJsonAsync<CollabRoomState>("/web/api/room");
+            Check(restartedPlaying!.Playing&&restartedPlaying.Track?.Id==id&&restartedPlaying.PositionMs>=2000&&restartedPlaying.PositionMs<2800,"Playing room resumes at saved audio position without counting offline time");
+            await Command(third,"clear");await again.StopAsync();
+            await again.StartAsync(settings);using var cleared=Client();await Login(cleared,key);var restartedEmpty=await cleared.GetFromJsonAsync<CollabRoomState>("/web/api/room");
+            Check(restartedEmpty!.Queue.Length==0&&!restartedEmpty.Playing,"Explicitly cleared playback is not resurrected by restart");return;
+        }
+        if(realSequenceManifest!=null){await RealRadioSequenceChecks.RunAsync(first,collab,tracks,roots,lists,collection.RootId,playlist.Id,dir,settings,realSequenceManifest,realSequenceGroup,realSequencePrepareOnly);return;}
+        if(visualizer){
+            hostAudio.VisualState=new(id,true,1000,8000,80,[],0);
+            using var viewer=new HttpClient();var visual=await server.CreateVisualizerAsync();
+            if(Environment.GetEnvironmentVariable("CRATEBASE_VISUAL_SERVE")=="1"){Console.WriteLine("VISUAL_URL="+visual);await Task.Delay(Timeout.Infinite);return;}
+            var visualPage=await viewer.GetStringAsync(visual);Check(visualPage.Contains("chat-mask")&&!visualPage.Contains("otherTitle"),"Public visualizer page includes a fail-closed chat mask and no transition UI");
+            Check((await viewer.GetStringAsync(visual+"visualizer-chat.js")).Contains("window.CratebaseTwitch"),"Published visualizer includes the read-only Twitch and emote renderer");
+            var revision=await viewer.GetStringAsync(visual+"assets-version");var cssPath=Path.Combine(AppContext.BaseDirectory,"Visualizer","visualizer.css");var originalCss=await File.ReadAllTextAsync(cssPath);
+            try{await File.WriteAllTextAsync(cssPath,originalCss+"\n/* reload test */");Check(await viewer.GetStringAsync(visual+"assets-version")!=revision&&(await viewer.GetStringAsync(visual+"visualizer.css")).Contains("reload test"),"Visualizer assets update without restarting the server or playback");}finally{await File.WriteAllTextAsync(cssPath,originalCss);}
+            var publicState=await viewer.GetStringAsync(visual+"state");using var projection=System.Text.Json.JsonDocument.Parse(publicState);
+            Check(projection.RootElement.GetProperty("title").GetString()=="Night Drive"&&!new[]{"relativePath","queue","nextTrack","mixing","otherTitle","markers","accessKey","roomRoot"}.Any(publicState.Contains),"Public state exposes only the current title, timeline and visual features, never paths, queue or mix planning");
+            Check((await viewer.PostAsJsonAsync(visual+"state",new{action="next"})).StatusCode==HttpStatusCode.MethodNotAllowed,"Visualizer capability cannot issue playback commands");
+            Check((await viewer.GetAsync(visual+"../wrong/state")).StatusCode==HttpStatusCode.NotFound,"Unknown visualizer routes cannot expose additional data");
+            var identity=projection.RootElement.GetProperty("identity").GetString();HttpResponseMessage? waveResult=null;
+            for(var attempt=0;attempt<100;attempt++){waveResult=await viewer.GetAsync(visual+"wave?identity="+identity);if(waveResult.StatusCode!=HttpStatusCode.Accepted)break;await Task.Delay(50);}
+            Check(waveResult!.IsSuccessStatusCode&&(await waveResult.Content.ReadAsStringAsync()).Contains("wave"),"Current track waveform loads asynchronously without decoding inside the audio callback");
+            Check((await viewer.GetAsync(visual+"wave?identity=arbitrary-track")).StatusCode==HttpStatusCode.NotFound,"Visualizer cannot request arbitrary library waveforms");
+            var custom=new VisualizerOptions{Effect="nebula",Fps=30,Mask=new(.02,.6,.3,.38),Static=true};await server.SaveVisualizerOptionsAsync(custom);Check((await server.ReadVisualizerOptionsAsync())==custom,"Visualizer settings and normalized mask geometry persist");
+            try{await server.SaveVisualizerOptionsAsync(custom with{Mask=new(.9,.9,.4,.4)});throw new Exception("Invalid mask accepted");}catch(ArgumentException){}
+            await server.RevokeVisualizerAsync();Check((await viewer.GetAsync(visual+"state")).StatusCode==HttpStatusCode.NotFound,"Revoked visualizer links stop exposing state immediately");Check(await server.CreateVisualizerAsync()!=visual,"Replacement visualizer capability differs from the revoked one");
+            Console.WriteLine("VISUAL_FIXTURE="+dir);return;
+        }
+        if(tagFeatures){
+            foreach(var field in TrackMetadata.Fields.Where(f=>f.Kind==MetadataKind.Boolean)){
+                await query.SetFlagAsync([id],field.Key,true);await query.RecordPersonalFlagAsync([id],field.Key,true);
+                var saved=await tracks.GetByIdAsync(id);Check((bool)typeof(Track).GetProperty(field.Binding)!.GetValue(saved)!&& (await query.PersonalFlagsAsync([id]))[id].Contains(field.Key),"Database roundtrip and personal attribution: "+field.Key);
+                var dto=Collaboration.ApplyTags(CollabTrack.From(saved!),new(),true).ToLocal();Check((bool)typeof(Track).GetProperty(field.Binding)!.GetValue(dto)!,"Shared transfer retains "+field.Key);
+                await query.SetFlagAsync([id],field.Key,false);await query.RecordPersonalFlagAsync([id],field.Key,false);
+            }
+            (await Post(first,$"/web/api/reviews?track={id}",new CollabPersonalTags(Love:true,Sadlove:true,Funny:true,Custom2:true,RemixBootleg:true,Remixmetal:true))).EnsureSuccessStatusCode();
+            var mine=await first.GetFromJsonAsync<System.Text.Json.JsonElement>($"/web/api/reviews?track={id}&attribution=1");
+            var theirs=await second.GetFromJsonAsync<System.Text.Json.JsonElement>($"/web/api/reviews?track={id}&attribution=1");
+            Check(mine.GetProperty("own").GetProperty("love").GetBoolean()&&!theirs.GetProperty("own").GetProperty("love").GetBoolean()&&theirs.GetProperty("others").GetProperty("love").GetString()=="Web friend","Same shared tag is own/green for its author and peer/blue for another listener");
+            (await Post(second,$"/web/api/reviews?track={id}",new CollabPersonalTags(Love:true))).EnsureSuccessStatusCode();
+            var both=await first.GetFromJsonAsync<System.Text.Json.JsonElement>($"/web/api/reviews?track={id}&attribution=1");Check(both.GetProperty("own").GetProperty("love").GetBoolean()&&both.GetProperty("others").TryGetProperty("love",out _),"Own and peer attribution remain visible when both listeners set the same tag");
+            (await Post(first,"/web/api/reviews?labels=1",new{key="custom2",name="Festival Finale"})).EnsureSuccessStatusCode();
+            Check((await first.GetFromJsonAsync<Dictionary<string,string>>("/web/api/reviews?labels=1"))!["custom2"]=="Festival Finale","Custom tag names persist and are shared with other clients");
+            Check((await Post(readOnly,"/web/api/reviews?labels=1",new{key="custom2",name="Denied"})).StatusCode==HttpStatusCode.Forbidden,"Read-only listeners cannot rename shared tags");
+            Check((await Post(first,"/web/api/reviews?labels=1",new{key="custom7",name="Invalid"})).StatusCode==HttpStatusCode.BadRequest,"Only the six configured custom slots may be renamed");
+            await query.SetFlagAsync([id],"custom2",true);await query.RecordPersonalFlagAsync([id],"custom2",true);
+            var generated=await new TaggedTraktorPlaylists(query,roots,state).BuildAsync();Check(generated.Descendants("NODE").Any(n=>(string?)n.Attribute("NAME")=="Festival Finale"),"Traktor export uses the custom tag name for its playlists");return;
+        }
+        if(unreadableAudio){
+            await collab.EnableSharedAsync(collection.RootId,Path.Combine(dir,"decode-shared"));
+            settings.AutoDjCandidateRetry=true;
+            var emptySource=Path.Combine(dir,"emptySource.mp3");await File.WriteAllBytesAsync(emptySource,[]);
+            var broken=Path.Combine(dir,"broken.mp3");await File.WriteAllTextAsync(broken,"This is not MPEG audio.");
+            var emptyId=await tracks.UpsertAsync(new(){LibraryRootId=root.Id,RelativePath="emptySource.mp3",Title="Empty",Bpm=128,DurationMs=45000});
+            var brokenId=await tracks.UpsertAsync(new(){LibraryRootId=root.Id,RelativePath="broken.mp3",Title="Corrupt",Bpm=128,DurationMs=45000});
+            File.Copy(path,Path.Combine(dir,"valid-next.wav"));
+            var goodId=await tracks.UpsertAsync(new(){LibraryRootId=root.Id,RelativePath="valid-next.wav",Title="Valid successor",Bpm=129,DurationMs=45000});
+            await lists.AddTracksAsync(playlist.Id,[emptyId,brokenId,goodId]);
+            foreach(var bad in new[]{emptySource,broken}){
+                try{await new Cratebase.Analysis.FfmpegWaveformGenerator(settings.FfmpegPath).GenerateAsync(bad);throw new Exception("Invalid source accepted");}
+                catch(Cratebase.Analysis.AudioDecodeException ex){Check(ex.SourcePath==bad,"Decode failure identifies the exact unreadable source");}
+            }
+            var recoveryRequest=new TrackQuery(new(LibraryTargetKind.Playlist,"Decode recovery",PlaylistId:playlist.Id));
+            await server.StartLiveSourceAsync(collection.RootId,id,recoveryRequest,"short",mode:"order");
+            CollabRoomState? recoveryRoom=null;
+            for(var attempt=0;attempt<100;attempt++){
+                recoveryRoom=await server.ReadListeningRoomAsync(collection.RootId);var next=recoveryRoom.Queue.Skip(recoveryRoom.Index+1).FirstOrDefault();
+                if(next?.TrackId==emptyId)throw new Exception("An emptySource source entered the automatic queue");
+                if(next?.TrackId==goodId)break;await Task.Delay(100);
+            }
+            Check(recoveryRoom?.Track?.Id==id&&recoveryRoom.Playing&&recoveryRoom.Queue.Skip(recoveryRoom.Index+1).FirstOrDefault()?.TrackId==goodId,"Automatic listening skips zero-byte files and replaces a nonempty undecodable successor without interrupting the current track");
+            Check(new FileInfo(emptySource).Length==0&&File.ReadAllText(broken)=="This is not MPEG audio.","Unreadable music files are preserved unchanged");return;
+        }
+        if(radioSequence){if(Environment.GetEnvironmentVariable("CRATEBASE_VISUAL_RADIO")=="1"){await collab.EnableSharedAsync(collection.RootId,Path.Combine(dir,"visual-radio-shared"));await server.SaveVisualizerOptionsAsync(new(){Desktop=false,RoomRoot=collection.RootId});Console.WriteLine("VISUAL_URL="+await server.CreateVisualizerAsync());}await RadioSequenceChecks.RunAsync(first,tracks,lists,root.Id,playlist.Id,id,dir,settings);return;}
+        if(radio){await RadioWebChecks.RunAsync(first,readOnly,collab,tracks,lists,root.Id,playlist.Id,id,dir,settings,radioMix);return;}
         var catalog=await first.GetFromJsonAsync<CollabCatalog>("/web/api/catalog");var page=await first.GetFromJsonAsync<CollabPage>("/web/api/tracks");
         Check(page!.Tracks.Length==1&&page.Tracks[0].Id==id&&!System.Text.Json.JsonSerializer.Serialize(catalog).Contains(dir),"Browser receives only the granted collection without physical paths or private tracks");
         var filterOptions=Uri.EscapeDataString(System.Text.Json.JsonSerializer.Serialize(new{sort="bpm",descending=true,searchField="all",filters=new[]{new{field="bpm",@operator=5,value="130"}}}));
@@ -184,7 +277,7 @@ internal static class CollabWebChecks
         await Task.Delay(150);var advanced=await second.GetFromJsonAsync<CollabRoomState>("/web/api/room");
         Check(advanced!.Playing&&advanced.Track?.Id==secondId,"Natural end-of-track advances server-side for all listeners");
         var mixIds=new List<long>();
-        for(var n=0;n<2;n++)
+        for(var n=0;n<3;n++)
         {
             var name=$"mix-{n}.wav";var mixPath=Path.Combine(dir,name);
             using(var writer=new BinaryWriter(File.Create(mixPath))){var samples=44100*45;writer.Write("RIFF"u8);writer.Write(36+samples*2);writer.Write("WAVEfmt "u8);writer.Write(16);writer.Write((short)1);writer.Write((short)1);writer.Write(44100);writer.Write(88200);writer.Write((short)2);writer.Write((short)16);writer.Write("data"u8);writer.Write(samples*2);for(var sample=0;sample<samples;sample++)writer.Write((short)(Math.Sin(sample*2*Math.PI*(n==0?180:660)/44100)*2000));}
@@ -195,11 +288,15 @@ internal static class CollabWebChecks
         (await Post(restricted,"/web/api/room",new CollabRoomCommand("automix",mixRoom!.Revision,Guid.NewGuid(),MixStyle:"short"))).EnsureSuccessStatusCode();
         async Task<System.Text.Json.JsonElement> WaitMix(){for(var attempt=0;attempt<100;attempt++){await restricted.GetAsync("/web/api/room");var data=await restricted.GetFromJsonAsync<System.Text.Json.JsonElement>("/web/api/automix");if(data.GetProperty("plan").ValueKind==System.Text.Json.JsonValueKind.Object)return data;if(data.GetProperty("status").GetString()!.StartsWith("Normale Wiedergabe:"))throw new Exception(data.GetProperty("status").GetString());await Task.Delay(100);}throw new Exception("Automix preparation timed out.");}
         var mixData=await WaitMix();var mixPlan=mixData.GetProperty("plan");var mixKey=mixPlan.GetProperty("key").GetString();
-        var renderedPath=Path.Combine(dir,"collab-cache","automix",mixKey+".flac");
+        Check(mixPlan.GetProperty("requiresReview").GetBoolean(),"Pure-tone fixtures are not misrepresented as verified beat-synchronized music");
+        Check(!Directory.EnumerateFiles(Path.Combine(dir,"collab-cache","automix"),"*.flac").Any(),"Rejected automatic proposals do not render full audio before an explicit preview or approval");
+        var unverified=await restricted.GetFromJsonAsync<CollabRoomState>("/web/api/room");(await Post(restricted,"/web/api/room",new CollabRoomCommand("approve-mix",unverified!.Revision,Guid.NewGuid(),ExpectedMixKey:mixKey))).EnsureSuccessStatusCode();
+        var renderedPath=await server.LivePreviewFileAsync(collection.RootId,mixKey!);
+        Check(File.Exists(renderedPath),"Explicit approval materializes deferred audio and keeps a valid preview");
         Check(Math.Abs(mixPlan.GetProperty("tempo").GetDouble()-128d/130)<.0001,"Different BPM tracks now render a tempo-adjusted overlap rather than silently falling back");
         Check(mixPlan.GetProperty("bpmA").GetDouble()==128&&mixPlan.GetProperty("gridAMs").GetDouble()>=0,"Editor receives the analyzed beat-grid offset and lane BPM");
         var analysisFolder=Path.Combine(dir,"collab-cache","automix","analysis-rgb-v1");var analysisTimes=Directory.GetFiles(analysisFolder,"*.cwf").ToDictionary(p=>p,p=>File.GetLastWriteTimeUtc(p));
-        Check(analysisTimes.Count==2&&Directory.GetFiles(Path.Combine(dir,"streams"),"*.mp3").Any(),"Both high-resolution analyses and the default mix stream are ready before publication");
+        Check(analysisTimes.Count==2&&File.Exists(renderedPath),"High-resolution analyses and the native/radio mix are ready without requiring four unused MP3 derivatives");
 
         var decodeInfo=new System.Diagnostics.ProcessStartInfo(settings.FfmpegPath){UseShellExecute=false,CreateNoWindow=true,RedirectStandardOutput=true,RedirectStandardError=true};
         foreach(var arg in new[]{"-v","error","-ss",(mixPlan.GetProperty("markers").GetProperty("startMs").GetDouble()/1000-.03).ToString(System.Globalization.CultureInfo.InvariantCulture),"-i",renderedPath,"-t","0.06","-ac","1","-ar","44100","-f","f32le","pipe:1"})decodeInfo.ArgumentList.Add(arg);
@@ -213,6 +310,15 @@ internal static class CollabWebChecks
         (await Post(restricted,"/web/api/room",new CollabRoomCommand("seek",currentMix!.Revision,Guid.NewGuid(),PositionMs:planMarkers.GetProperty("endMs").GetDouble()-100))).EnsureSuccessStatusCode();
         await Task.Delay(180);var afterMix=await restricted.GetFromJsonAsync<CollabRoomState>("/web/api/room");
         Check(afterMix!.Track?.Id==mixIds[1]&&afterMix.PositionMs>1000,"Room handoff continues incoming track beyond its already mixed intro");
+        await RoomAction("enqueue",mixIds[2]);
+        var followingPlan=await WaitMix();var following=followingPlan.GetProperty("plan");
+        Check(following.GetProperty("trackId").GetInt64()==mixIds[1]&&following.GetProperty("nextTrackId").GetInt64()==mixIds[2],"After the first handoff the next pair is analyzed without restarting the source or automix");
+        var followingRoom=await restricted.GetFromJsonAsync<CollabRoomState>("/web/api/room");
+        (await Post(restricted,"/web/api/room",new CollabRoomCommand("approve-mix",followingRoom!.Revision,Guid.NewGuid(),ExpectedMixKey:following.GetProperty("key").GetString()))).EnsureSuccessStatusCode();
+        followingRoom=await restricted.GetFromJsonAsync<CollabRoomState>("/web/api/room");
+        (await Post(restricted,"/web/api/room",new CollabRoomCommand("seek",followingRoom!.Revision,Guid.NewGuid(),PositionMs:following.GetProperty("markers").GetProperty("endMs").GetDouble()-100))).EnsureSuccessStatusCode();
+        await Task.Delay(180);var secondHandoff=await restricted.GetFromJsonAsync<CollabRoomState>("/web/api/room");
+        Check(secondHandoff!.Track?.Id==mixIds[2]&&secondHandoff.PositionMs>1000,"Two consecutive rendered handoffs reach the third track without restarting the first mix");
         await RoomAction("clear");await RoomAction("play",mixIds[0]);await RoomAction("enqueue",mixIds[1]);
         var smoothRoom=await restricted.GetFromJsonAsync<CollabRoomState>("/web/api/room");
         (await Post(restricted,"/web/api/room",new CollabRoomCommand("automix",smoothRoom!.Revision,Guid.NewGuid(),MixStyle:"smooth"))).EnsureSuccessStatusCode();
@@ -234,7 +340,89 @@ internal static class CollabWebChecks
         await RoomAction("clear");await RoomAction("play",mixIds[0]);await RoomAction("enqueue",wrong);await RoomAction("enqueue",mixIds[1]);
         var optimized=await restricted.GetFromJsonAsync<CollabRoomState>("/web/api/room");
         Check(optimized!.Queue[optimized.Index+1].TrackId==mixIds[1],"DJ mode moves a compatible queued track ahead of an incompatible BPM jump");
+        await RoomAction("clear");await RoomAction("mode",mode:"off");
+        async Task<HttpResponseMessage> StudioCommand(string action,LiveDjSettings? config=null,string? expected=null,string? style=null,double? position=null)
+        {var state=await restricted.GetFromJsonAsync<CollabRoomState>("/web/api/room");return await Post(restricted,"/web/api/room",new CollabRoomCommand(action,state!.Revision,Guid.NewGuid(),MixStyle:style,PositionMs:position,DjSettings:config,ExpectedMixKey:expected));}
+        (await StudioCommand("dj-settings",new(ReviewWarnings:true))).EnsureSuccessStatusCode();
+        await RoomAction("play",mixIds[0]);await RoomAction("enqueue",mixIds[1]);
+        (await StudioCommand("automix",style:"short")).EnsureSuccessStatusCode();var reviewPlan=await WaitMix();
+        Check(reviewPlan.GetProperty("awaitingApproval").GetBoolean()&&(await restricted.GetFromJsonAsync<CollabRoomState>("/web/api/room"))!.Mix==null,"Moderator review mode leaves unapproved uncertain transitions out of the live stream");
+        Check((await StudioCommand("approve-mix",expected:"obsolete")).StatusCode==HttpStatusCode.BadRequest,"A stale transition approval cannot authorize a different mix");
+        var reviewKey=reviewPlan.GetProperty("plan").GetProperty("key").GetString();(await StudioCommand("approve-mix",expected:reviewKey)).EnsureSuccessStatusCode();
+        Check((await restricted.GetFromJsonAsync<CollabRoomState>("/web/api/room"))!.Mix?.Key==reviewKey,"Explicit moderator approval activates exactly the reviewed transition");
+        (await StudioCommand("seek",position:reviewPlan.GetProperty("plan").GetProperty("markers").GetProperty("startMs").GetDouble()+100)).EnsureSuccessStatusCode();
+        Check((await StudioCommand("automix",style:"off")).StatusCode==HttpStatusCode.BadRequest,"Changing mix style cannot swap out an already audible transition");
+        var locked=await RoomAction("enqueue",wrong);Check(locked.Queue[locked.Index+1].TrackId==mixIds[1],"A new request during the blend is placed after the pinned incoming track");
+        var blendHistoryStore=new Cratebase.Core.Services.ListeningSessionStore(state,lists,tracks);var blendedHistory=await blendHistoryStore.ReadAsync(locked.HistorySessionId!.Value);
+        Check(blendedHistory!.Entries.Count(e=>e.TrackId==mixIds[1])==1,"Live history records the incoming track when its blend becomes audible, before the outgoing track ends");
+        var mixingOverlay=await server.CreateObsOverlayAsync(collection.RootId);using(var obsClient=new HttpClient()){var mixedState=await obsClient.GetFromJsonAsync<System.Text.Json.JsonElement>(mixingOverlay+"state");Check(mixedState.GetProperty("mixing").GetBoolean()&&!string.IsNullOrEmpty(mixedState.GetProperty("otherTitle").GetString()),"OBS reports both actually mixed tracks instead of guessing the incoming title from audio");}
+        (await StudioCommand("seek",position:reviewPlan.GetProperty("plan").GetProperty("markers").GetProperty("endMs").GetDouble()-10)).EnsureSuccessStatusCode();await Task.Delay(60);await restricted.GetAsync("/web/api/room");
+        Check((await blendHistoryStore.ReadAsync(locked.HistorySessionId.Value))!.Entries.Count(e=>e.TrackId==mixIds[1])==1,"Incoming-track history is not duplicated at the later deck handoff");
+        await RoomAction("clear");
+        var interruptQuery=new TrackQuery(new(LibraryTargetKind.Playlist,"Fixture",PlaylistId:playlist.Id));
+        await server.StartLiveSourceAsync(collection.RootId,mixIds[0],interruptQuery,"short");
+        var nativePlan=(await WaitMix()).GetProperty("plan");
+        var nativeState=await server.ReadListeningRoomAsync(collection.RootId);
+        await server.ReadListeningRoomAsync(collection.RootId,new("approve-mix",nativeState.Revision,Guid.NewGuid(),ExpectedMixKey:nativePlan.GetProperty("key").GetString()));
+        await server.ReadListeningRoomAsync(collection.RootId,new("seek",0,Guid.NewGuid(),PositionMs:nativePlan.GetProperty("markers").GetProperty("startMs").GetDouble()+100));
+        await server.StartLiveSourceAsync(collection.RootId,mixIds[2],interruptQuery,"smooth",mode:"order");
+        nativeState=await server.ReadListeningRoomAsync(collection.RootId);
+        Check(nativeState.Track?.Id==mixIds[2]&&nativeState.Playing&&nativeState.MixStyle=="smooth"&&nativeState.PlaybackMode=="order","Desktop double-click can interrupt an audible blend and start the selected track with its chosen selection mode");
+        Check(nativeState.Queue.Skip(nativeState.Index+1).FirstOrDefault()?.TrackId==wrong,"Sequential playback retains the next playlist entry even if another track has a closer BPM");
+        await RoomAction("clear");settings.AutoDjCandidateRetry=true;(await StudioCommand("dj-settings",new())).EnsureSuccessStatusCode();
+        var retryQuery=interruptQuery with{Filters=[new("bpm",MetadataOperator.GreaterOrEqual,"128"),new("bpm",MetadataOperator.LessOrEqual,"130")]};
+        await server.StartLiveSourceAsync(collection.RootId,mixIds[0],retryQuery,"short");
+        var sequentialRetry=await server.ReadListeningRoomAsync(collection.RootId);
+        await server.ReadListeningRoomAsync(collection.RootId,new("mode",sequentialRetry.Revision,Guid.NewGuid(),PlaybackMode:"order"));
+        var seenAlternatives=new HashSet<long>();CollabRoomState? retried=null;
+        for(var attempt=0;attempt<200;attempt++)
+        {
+            retried=await server.ReadListeningRoomAsync(collection.RootId);var candidate=retried.Queue.Skip(retried.Index+1).FirstOrDefault();
+            if(candidate!=null){seenAlternatives.Add(candidate.TrackId);Check(await query.MatchesAsync(retryQuery,candidate.TrackId),"DJ alternative stays within the original playlist and BPM filters");}
+            if(retried.MixStatus?.Contains("kein weiterer",StringComparison.OrdinalIgnoreCase)==true)break;
+            await Task.Delay(100);
+        }
+        Check(seenAlternatives.Contains(mixIds[2])&&retried?.Track?.Id==mixIds[0]&&retried.MixStatus?.Contains("DJ-Automatik:")==true,"An unverified next track is replaced by another scoped candidate while the current track keeps playing");
+        Check(retried?.PlaybackMode=="order","A rejected automatic successor is replaced even in sequential automix without changing the selected playback order mode");
+        Check(retried!.MixStatus!.Contains("kein weiterer",StringComparison.OrdinalIgnoreCase),"Exhausted quality candidates stop retrying and show an explicit review reason");
+        settings.AutoDjCandidateRetry=false;
+        await RoomAction("clear");
+        var relocatedLogical=new List<long>();var relocatedPhysical=new List<long>();
+        for(var n=0;n<2;n++)
+        {
+            var title="Relocated fixture "+n;var original=await tracks.UpsertAsync(new(){LibraryRootId=root.Id,RelativePath=$"old-folder/track-{n}.wav",Title=title,Artist="Recovery artist",DurationMs=45000,Format="wav",Bpm=128+n});relocatedLogical.Add(original);
+            Directory.CreateDirectory(Path.Combine(dir,"new-folder"));File.Copy(Path.Combine(dir,$"mix-{n}.wav"),Path.Combine(dir,$"new-folder/track-{n}.wav"));
+            relocatedPhysical.Add(await tracks.UpsertAsync(new(){LibraryRootId=root.Id,RelativePath=$"new-folder/track-{n}.wav",Title=title,Artist="Recovery artist",DurationMs=45000,Format="wav",Bpm=128+n}));
+        }
+        var oldFolder=new TrackQuery(new(LibraryTargetKind.Directory,"Old logical source",Path:Path.Combine(dir,"old-folder")));
+        await server.StartLiveSourceAsync(collection.RootId,relocatedLogical[0],oldFolder,"short",mode:"order");
+        var recoveredState=await server.ReadListeningRoomAsync(collection.RootId);
+        Check(recoveredState.Track?.Id==relocatedPhysical[0]&&recoveredState.Playing,"Native playback starts the recovered audio outside its stale directory using the validated original selection");
+        Check(recoveredState.Queue.Skip(recoveredState.Index+1).FirstOrDefault()?.TrackId==relocatedPhysical[1],"Continuation keeps the original logical folder while resolving its next relocated audio file");
+        try{await server.StartLiveSourceAsync(collection.RootId,secretId,oldFolder,"short",mode:"order",resolvedFromId:relocatedLogical[0]);throw new Exception("Mismatched recovery accepted");}catch(ArgumentException){}
+        Check((await server.ReadListeningRoomAsync(collection.RootId)).Track?.Id==relocatedPhysical[0],"A mismatched physical track cannot masquerade as recovery of the selected song");
+        await RoomAction("clear");(await StudioCommand("dj-settings",new())).EnsureSuccessStatusCode();
+        try{await server.QueueLiveTracksAsync(collection.RootId,[secretId],new(new(LibraryTargetKind.Playlist,"Scoped",PlaylistId:playlist.Id)));throw new Exception("AI source escape accepted");}catch(ArgumentException){}
+        Check(true,"Native KI queue checks every proposed ID against the selected source and filters before queuing");
+        var previousData=Environment.GetEnvironmentVariable("CRATEBASE_DATA_DIR");
+        try
+        {
+            Environment.SetEnvironmentVariable("CRATEBASE_DATA_DIR",Path.Combine(dir,"empty-ai-profile"));
+            (await StudioCommand("dj-settings",new(UseLocalAi:true,Brief:"Düsterer Techno"))).EnsureSuccessStatusCode();
+            await RoomAction("mode",mode:"dj");var advisorStart=await restricted.GetFromJsonAsync<CollabRoomState>("/web/api/room");
+            (await Post(restricted,"/web/api/room-add",new{fromSource=0,roomSource=0,trackId=mixIds[0],node=playlist.Id,action="play",revision=advisorStart!.Revision,operation=Guid.NewGuid()})).EnsureSuccessStatusCode();
+            await WaitMix();var fallback=await restricted.GetFromJsonAsync<CollabRoomState>("/web/api/room");
+            Check(fallback!.Playing&&(await server.ReadLiveTransitionAsync(collection.RootId)).Plan!=null&&fallback.MixStatus!.Contains("KI nicht eingerichtet"),"Missing local model cannot stop music or discard a reviewable prepared transition");
+        }finally{Environment.SetEnvironmentVariable("CRATEBASE_DATA_DIR",previousData);}
+        await RoomAction("clear");(await StudioCommand("dj-settings",new())).EnsureSuccessStatusCode();
         await collab.ChangeAsync(s=>s.TaggedCollectionId=collection.Id);
+        var overlayUrl=await server.CreateObsOverlayAsync(collection.RootId);using(var overlay=new HttpClient())
+        {
+            var obsHtml=await overlay.GetStringAsync(overlayUrl);Check(obsHtml.Contains("NOW PLAYING")&&!obsHtml.Contains(settings.AccessKey),"OBS overlay has a dedicated read-only link without exposing the owner credential");
+            var obs=await overlay.GetFromJsonAsync<System.Text.Json.JsonElement>(overlayUrl+"state");Check(obs.TryGetProperty("title",out _)&&!obs.TryGetProperty("queue",out _)&&!obs.TryGetProperty("path",out _),"OBS state exposes only current playback metadata, never files, queue or collection browsing");
+            Check((await overlay.GetAsync("http://127.0.0.1:"+port+"/obs/invalid/state")).StatusCode==HttpStatusCode.NotFound,"Unknown OBS tokens cannot read playback metadata");
+            await server.RevokeObsOverlayAsync(collection.RootId);Check((await overlay.GetAsync(overlayUrl+"state")).StatusCode==HttpStatusCode.NotFound,"Revoking the OBS link immediately removes its metadata access");
+        }
         using(var ownerClient=Client())
         {
             ownerClient.DefaultRequestHeaders.Authorization=new("Bearer",settings.AccessKey);
@@ -287,6 +475,31 @@ internal static class CollabWebChecks
             Check(afterSame!.Queue[afterSame.Index].Id==beforeSame!.Queue[beforeSame.Index].Id&&afterSame.PositionMs>=1500,"Play-now on the already playing recording does not restart it or add another occurrence");
             await DuplicateCommand("clear");(await ownerClient.PostAsJsonAsync(duplicatePlayUrl,new NativeListeningPlay(duplicateIds[0],duplicateQuery,"order"))).EnsureSuccessStatusCode();await DuplicateCommand("enqueue",duplicateIds[1]);await DuplicateCommand("enqueue",duplicateIds[2]);
             Check((await DuplicateCommand("next")).Track?.Id==duplicateIds[2],"Explicit queued duplicates are also skipped by the shared room used by desktop, web and Android");
+            await DuplicateCommand("clear");(await ownerClient.PostAsJsonAsync(duplicatePlayUrl,new NativeListeningPlay(duplicateIds[0],duplicateQuery,"order"))).EnsureSuccessStatusCode();await DuplicateCommand("enqueue",duplicateIds[1]);await DuplicateCommand("enqueue",duplicateIds[2]);
+            var nearingEnd=await ownerClient.GetFromJsonAsync<CollabRoomState>(duplicateUrl);await DuplicateCommand("seek",position:nearingEnd!.Track!.DurationMs-200);await Task.Delay(350);
+            var afterDuplicate=await ownerClient.GetFromJsonAsync<CollabRoomState>(duplicateUrl);
+            Check(afterDuplicate!.Track?.Id==duplicateIds[2]&&afterDuplicate.PositionMs<1000,"Automatic duplicate skipping starts the distinct next remix at its beginning instead of carrying the old track clock");
+            // Force an exhausted, reviewed proposal in the isolated room. Autonomous mode must schedule its own continuity fallback.
+            await DuplicateCommand("clear");(await ownerClient.PostAsJsonAsync(duplicatePlayUrl,new NativeListeningPlay(duplicateIds[0],duplicateQuery,"dj"))).EnsureSuccessStatusCode();await DuplicateCommand("enqueue",duplicateIds[2]);
+            var fallbackState=(await ownerClient.GetFromJsonAsync<CollabRoomState>(duplicateUrl))!;
+            var roomDictionary=typeof(Collaboration).GetField("rooms",System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic)!.GetValue(collab)!;
+            object?[] roomArgs=[duplicateRoom.RootId,null];roomDictionary.GetType().GetMethod("TryGetValue")!.Invoke(roomDictionary,roomArgs);var privateRoom=roomArgs[1]!;
+            void SetRoom(string field,object value)=>privateRoom.GetType().GetField(field)!.SetValue(privateRoom,value);
+            SetRoom("Mode","dj");SetRoom("MixStyle","genre");SetRoom("MixNext",duplicateIds[2]);SetRoom("MixKey","blocked-fixture");SetRoom("MixSelectionEntry",fallbackState.Queue[fallbackState.Index].Id);
+            var rejected=(List<Track>)privateRoom.GetType().GetField("RejectedMixTracks")!.GetValue(privateRoom)!;for(var n=0;n<8;n++)rejected.Add(new(){Id=-100-n});
+            var blocked=new RoomMixInfo("blocked-fixture",duplicateIds[2],new(2000,4000,7000,0),1,"short","blocked",duplicateIds[0],RequiresReview:true);
+            SetRoom("MixJob",Task.FromResult(new RoomMixResult(blocked,"",[],[],8000,8000)));
+            var fallbackDeadline=DateTime.UtcNow.AddSeconds(5);CollabRoomState fallbackRoom;
+            do{fallbackRoom=(await ownerClient.GetFromJsonAsync<CollabRoomState>(duplicateUrl))!;if(fallbackRoom.Mix?.ContinuityFallback==true)break;await Task.Delay(50);}while(DateTime.UtcNow<fallbackDeadline);
+            Check(fallbackRoom.Mix?.ContinuityFallback==true&&!fallbackRoom.Mix.RequiresReview,"Exhausted uncertain DJ candidates automatically schedule an audible continuity handoff without a manual approval");
+            await DuplicateCommand("clear");(await ownerClient.PostAsJsonAsync(duplicatePlayUrl,new NativeListeningPlay(duplicateIds[0],duplicateQuery,"dj"))).EnsureSuccessStatusCode();await DuplicateCommand("enqueue",duplicateIds[2]);
+            var pendingState=(await ownerClient.GetFromJsonAsync<CollabRoomState>(duplicateUrl))!;SetRoom("Mode","dj");SetRoom("MixStyle","genre");SetRoom("MixNext",duplicateIds[2]);SetRoom("MixKey","never-ready-fixture");SetRoom("ContinuityEntry",null!);SetRoom("MixActive",false);SetRoom("MixSelectionEntry",pendingState.Queue[pendingState.Index].Id);SetRoom("MixJob",new TaskCompletionSource<RoomMixResult>().Task);
+            var lateDeadline=DateTime.UtcNow.AddSeconds(5);CollabRoomState lateRoom;
+            do{lateRoom=(await ownerClient.GetFromJsonAsync<CollabRoomState>(duplicateUrl))!;if(lateRoom.Mix?.ContinuityFallback==true)break;await Task.Delay(50);}while(DateTime.UtcNow<lateDeadline);
+            Check(lateRoom.Mix?.ContinuityFallback==true&&lateRoom.Playing&&lateRoom.Track?.Id==duplicateIds[0],"An unfinished analysis cannot hold up unattended playback: the watchdog replaces it before the source ends");
+
+
+
             var nativeClient=Guid.NewGuid();
             (await ownerClient.PostAsJsonAsync("/api/listening/presence",new CollabPresencePost(nativeClient,"Phone",true,"android",true,"own","Visible title",Sequence:1))).EnsureSuccessStatusCode();
             Check((await first.GetFromJsonAsync<CollabPresence[]>("/web/api/presence"))!.Any(p=>p.Client==nativeClient&&p.Session=="own"&&p.Title=="Visible title"),"Explicitly public own-session presence can expose its chosen title");
@@ -313,9 +526,9 @@ internal static class CollabWebChecks
     }
     private sealed class HostPlaybackSpy:Cratebase.Core.Abstractions.IRemotePlayback
     {
-        public double Volume=80;public long? CurrentId;public Func<Cratebase.Core.Abstractions.RemotePlaybackCommand,CancellationToken,Task>? Control;
+        public Cratebase.Core.Abstractions.RemotePlaybackState? VisualState;public double Volume=80;public long? CurrentId;public Func<Cratebase.Core.Abstractions.RemotePlaybackCommand,CancellationToken,Task>? Control;
         public Task FollowRoomAsync(Track? track,string? path,double position,bool playing,Func<Cratebase.Core.Abstractions.RemotePlaybackCommand,CancellationToken,Task>? control,CancellationToken ct){CurrentId=track?.Id;Control=control;return Task.CompletedTask;}
-        public Task<Cratebase.Core.Abstractions.RemotePlaybackState> ReadAsync(CancellationToken ct)=>Task.FromResult(new Cratebase.Core.Abstractions.RemotePlaybackState(null,false,0,0,Volume,[],0));
+        public Task<Cratebase.Core.Abstractions.RemotePlaybackState> ReadAsync(CancellationToken ct)=>Task.FromResult(VisualState??new Cratebase.Core.Abstractions.RemotePlaybackState(null,false,0,0,Volume,[],0));
         public Task LoadAsync(IReadOnlyList<Track> queue,int index,long position,bool playing,CancellationToken ct)=>Task.CompletedTask;
         public Task CommandAsync(Cratebase.Core.Abstractions.RemotePlaybackCommand command,CancellationToken ct){if(command.Action=="volume")Volume=command.Volume??Volume;return Task.CompletedTask;}
     }

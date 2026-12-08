@@ -12,19 +12,40 @@ public sealed partial class WorkspaceWindow
     private void AddListeningModeControls(StackPanel panel)
     {
         listeningModeButton=new Button{Name="ListeningSessionMode",Content="Session: Solo ▾",FontSize=11,HorizontalAlignment=HorizontalAlignment.Stretch,Padding=new Thickness(5,5)};
-        listeningPublic=new CheckBox{Name="ListeningVisibility",Content="Öffentlich sichtbar",IsChecked=false,FontSize=11};
+        listeningPublic=new CheckBox{Name="ListeningVisibility",Content="Öffentlich sichtbar",IsChecked=true,FontSize=11};
         ToolTip.SetTip(listeningPublic,"Aus: keine Teilnehmer-Präsenz und keine eigenen Titel veröffentlichen. Der gemeinsame Raum bleibt für seine Teilnehmer sichtbar.");
         listeningModeButton.Click+=async(_,_)=>await Safe(OpenListeningSessionMenuAsync);
         listeningPublic.IsCheckedChanged+=async(_,_)=>await Safe(async()=>{await _state.WriteAsync("listening-public-v1",listeningPublic.IsChecked==true?"true":"false");_server?.Collaboration?.SetPublicPresence(listeningPublic.IsChecked==true);});
-        Opened+=async(_,_)=>await Safe(async()=>{listeningPublic.IsChecked=await _state.ReadAsync("listening-public-v1")=="true";_server?.Collaboration?.SetPublicPresence(listeningPublic.IsChecked==true);});
+        Opened+=async(_,_)=>await Safe(async()=>{listeningPublic.IsChecked=await _state.ReadAsync("listening-public-v1")!="false";_server?.Collaboration?.SetPublicPresence(listeningPublic.IsChecked==true);});
         var modeButton=new Button{Name="PlaybackOrderMode",Content="↔ Der Reihe nach",FontSize=11,HorizontalAlignment=HorizontalAlignment.Stretch,Padding=new Thickness(5,5)};
+        ToolTip.SetTip(modeButton,"Der Reihe nach → Zufällig → DJ-Automatik. DJ-Automatik wählt passende Folgetracks nach BPM/Key. Automix/Übergänge sind unabhängig davon: Bei aktivem Automix erscheinen beide Spuren auch bei Reihenfolge oder Zufall.");
         modeButton.Click+=async(_,_)=>await Safe(async()=>{
-            if(_player.FollowingRoom&&_server?.Collaboration?.DesktopRoomRoot is {} root){var room=await _server.ReadListeningRoomAsync(root);await _server.ReadListeningRoomAsync(root,new("mode",room.Revision,Guid.NewGuid(),PlaybackMode:room.PlaybackMode=="shuffle"?"order":"shuffle"));modeButton.Content=room.PlaybackMode=="shuffle"?"↔ Der Reihe nach":"⤨ Zufällig";}
-            else{_settings.ShufflePlayback=!_settings.ShufflePlayback;_player.ShuffleEnabled=_settings.ShufflePlayback;modeButton.Content=_settings.ShufflePlayback?"⤨ Zufällig":"↔ Der Reihe nach";await SaveSettings();}
+            modeButton.IsEnabled=false;try{
+                var pref=await DesktopAutomixPreference.ReadAsync(_state);
+                if(_player.FollowingRoom&&_server?.Collaboration?.DesktopRoomRoot is {} root)
+                {
+                    var room=await _server.ReadListeningRoomAsync(root);var next=DesktopAutomixPreference.NextMode(room.PlaybackMode);
+                    await _server.ReadListeningRoomAsync(root,new("mode",room.Revision,Guid.NewGuid(),PlaybackMode:next));
+                    await (pref with{Root=root,Mode=next}).SaveAsync(_state);modeButton.Content=DesktopAutomixPreference.Label(next);
+                }
+                else
+                {
+                    var next=DesktopAutomixPreference.NextMode(pref.Enabled?pref.Mode:_settings.ShufflePlayback?"shuffle":"order");
+                    if(next=="dj")
+                    {
+                        if(_server?.Collaboration==null)throw new InvalidOperationException("Für die DJ-Automatik zuerst den lokalen Server aktivieren.");
+                        var choice=(await _server.Collaboration.ListeningRoomsAsync()).FirstOrDefault(r=>r.RootId==pref.Root)??(await _server.Collaboration.ListeningRoomsAsync()).FirstOrDefault();
+                        if(choice==null)throw new InvalidOperationException("Zuerst einen Hörraum einrichten.");
+                        pref=pref with{Enabled=true,Root=choice.RootId};
+                    }
+                    await (pref with{Mode=next}).SaveAsync(_state);_settings.ShufflePlayback=next=="shuffle";_player.ShuffleEnabled=_settings.ShufflePlayback;
+                    modeButton.Content=DesktopAutomixPreference.Label(next);await SaveSettings();
+                }
+            }finally{modeButton.IsEnabled=true;}
         });
         panel.Children.Add(modeButton);
         var timer=new DispatcherTimer{Interval=TimeSpan.FromSeconds(3)};var busy=false;
-        timer.Tick+=async(_,_)=>{if(busy||_closing)return;busy=true;try{if(_player.FollowingRoom&&_server?.Collaboration?.DesktopRoomRoot is {} activeRoot){var state=await _server.ReadListeningRoomAsync(activeRoot);modeButton.Content=state.PlaybackMode=="shuffle"?"⤨ Zufällig":state.PlaybackMode=="dj"?"DJ-Automatik ↔":"↔ Der Reihe nach";}else modeButton.Content=_settings.ShufflePlayback?"⤨ Zufällig":"↔ Der Reihe nach";var choices=_server?.Collaboration==null?[]:await _server.Collaboration.ListeningRoomsAsync();listeningModeButton.Content=_player.FollowingRoom?"Shared Session ▾":$"Solo · {choices.Length} Raum/Räume ▾";}catch(Exception){listeningModeButton.Content="Solo / offline ▾";}finally{busy=false;}};timer.Start();Closed+=(_,_)=>timer.Stop();
+        timer.Tick+=async(_,_)=>{if(busy||_closing)return;busy=true;try{if(_player.FollowingRoom&&_server?.Collaboration?.DesktopRoomRoot is {} activeRoot){var state=await _server.ReadListeningRoomAsync(activeRoot);modeButton.Content=DesktopAutomixPreference.Label(state.PlaybackMode);}else{var pref=await DesktopAutomixPreference.ReadAsync(_state);modeButton.Content=DesktopAutomixPreference.Label(pref.Enabled?pref.Mode:_settings.ShufflePlayback?"shuffle":"order");}var choices=_server?.Collaboration==null?[]:await _server.Collaboration.ListeningRoomsAsync();listeningModeButton.Content=_player.FollowingRoom?"Shared Session ▾":$"Solo · {choices.Length} Raum/Räume ▾";}catch(Exception){listeningModeButton.Content="Solo / offline ▾";}finally{busy=false;}};timer.Start();Closed+=(_,_)=>timer.Stop();
         panel.Children.Add(listeningModeButton);panel.Children.Add(listeningPublic);
     }
     private sealed record DeviceChoice(string Id,string Name){public override string ToString()=>Name;}
@@ -51,8 +72,8 @@ public sealed partial class WorkspaceWindow
         sharing.Children.Add(Button("Meine Session-Freigaben beenden",async()=>{if(rooms.SelectedItem is ListeningRoomChoice target)await store.RemoveLocalSessionSourcesAsync(target.RootId);status.Text="Eigene Session-Freigaben widerrufen.";}));
         panel.Children.Add(new Expander{Header="Eigene Collection & Musikordner freigeben",Content=sharing});
         var actions=new WrapPanel();panel.Children.Add(actions);
-        actions.Children.Add(Button("Ausgewähltem Raum beitreten",async()=>{if(rooms.SelectedItem is not ListeningRoomChoice room)return;await _server.SelectAudioDeviceAsync(new("desktop",room.RootId));await _server.ShareSessionSourcesAsync(room.RootId);status.Text="Dieser Desktop hört „"+room.Name+"“.";}));
-        actions.Children.Add(Button("Solo / allein / offline · Raum verlassen",async()=>{await _server.ReleaseAudioDeviceAsync("desktop");_player.FollowRoom(null,null,0,false,null);status.Text="Eigene Session. Der gemeinsame Raum läuft für andere weiter.";}));
+        actions.Children.Add(Button("Ausgewähltem Raum beitreten",async()=>{if(rooms.SelectedItem is not ListeningRoomChoice room)return;var pref=await DesktopAutomixPreference.ReadAsync(_state);await (pref with{Root=room.RootId}).SaveAsync(_state);await _state.WriteAsync("listening-shared-v1","true");await _server.SelectAudioDeviceAsync(new("desktop",room.RootId));await _server.ShareSessionSourcesAsync(room.RootId);status.Text="Dieser Desktop hört „"+room.Name+"“.";}));
+        actions.Children.Add(Button("Solo / allein / offline · Raum verlassen",async()=>{var pref=await DesktopAutomixPreference.ReadAsync(_state);await (pref with{Enabled=false}).SaveAsync(_state);await _state.WriteAsync("listening-shared-v1","false");await _server.ReleaseAudioDeviceAsync("desktop");_player.FollowRoom(null,null,0,false,null);status.Text="Eigene Session. Der gemeinsame Raum läuft für andere weiter.";}));
         var now=new TextBlock{TextWrapping=Avalonia.Media.TextWrapping.Wrap};panel.Children.Add(now);panel.Children.Add(status);
         async Task Command(string action,Guid? entry=null){if(rooms.SelectedItem is ListeningRoomChoice room)await _server.ReadListeningRoomAsync(room.RootId,new(action,0,Guid.NewGuid(),EntryId:entry));}
         var transport=new WrapPanel();transport.Children.Add(Button("Zurück",()=>Command("previous")));transport.Children.Add(Button("Play / Pause",()=>Command("toggle")));transport.Children.Add(Button("Nächster",()=>Command("next")));panel.Children.Add(transport);

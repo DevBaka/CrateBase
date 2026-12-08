@@ -18,6 +18,7 @@ public partial class App : Application
 {
     private IAudioPlayer? _audioPlayer;
     private Services.CollabLinkActivation? _collabLinks;
+    private Services.TraktorTaggedSync? _taggedSync;
 
     public override void Initialize()
     {
@@ -36,6 +37,8 @@ public partial class App : Application
             var databasePath = GetDatabasePath();
             var connectionFactory = new SqliteConnectionFactory(databasePath);
             DatabaseInitializer.EnsureCreated(connectionFactory);
+            _taggedSync=new(databasePath);
+            desktop.Exit+=(_,_)=>_taggedSync?.Dispose();
 
             ITrackRepository trackRepository = new TrackRepository(connectionFactory);
             ILibraryRootRepository libraryRootRepository = new LibraryRootRepository(connectionFactory);
@@ -52,12 +55,12 @@ public partial class App : Application
             IAudioRecorder audioRecorder = new FfmpegAudioRecorder();
             INowPlayingReader nowPlayingReader = new NowPlayingReader();
 
-            _audioPlayer = new LibVlcAudioPlayer();
+            _audioPlayer = new LibVlcAudioPlayer{RoomFfmpegPath=new Cratebase.Server.ServerSettings().FfmpegPath};
 
             var libraryQuery = new LibraryQuery(connectionFactory);
             var workspaceState = new WorkspaceStateStore(connectionFactory);
             var targetActions = new TargetActions(trackRepository, libraryRootRepository, playlistRepository, tagReader, libraryQuery);
-            var sync = new CollectionSync(trackRepository, libraryRootRepository, playlistRepository, workspaceState, new WorkspaceCheckpoint(connectionFactory));
+            var sync = new CollectionSync(trackRepository, libraryRootRepository, playlistRepository, workspaceState, new WorkspaceCheckpoint(connectionFactory),libraryQuery);
             var stripes = new TraktorStripeWaveformSource(new TraktorAnalysisLookup(workspaceState, libraryRootRepository));
             var player = new WorkspacePlayer(_audioPlayer, libraryRootRepository, waveformGenerator, waveformCache, stripes, trackRepository);
             var server = new Cratebase.Server.LibraryServer(trackRepository, libraryRootRepository, playlistRepository, libraryQuery,

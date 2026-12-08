@@ -12,7 +12,7 @@ public static class ElectronicPhraseAnalyzer
     {
         if(duration<=0||bpm is <40 or >300||!double.IsFinite(bpm)||wave.Columns.Count<64)
             throw new ArgumentException("Für die Phrasenanalyse werden Audioenergie, Dauer und BPM (40–300) benötigt.");
-        var columns=wave.Columns;var beat=60000/bpm;var bar=beat*4;
+        var columns=wave.Columns;bpm=RefineTempo(wave,duration,bpm);var beat=60000/bpm;var bar=beat*4;
         double Energy(double ms,int band)
         {
             var c=columns[Math.Clamp((int)(ms/duration*columns.Count),0,columns.Count-1)];
@@ -77,6 +77,31 @@ public static class ElectronicPhraseAnalyzer
         return new(bpm,(long)offset,selected.OrderBy(p=>p.PositionMs).ToArray(),gridMs.HasValue?.8:.45,bars.Take(16).Select(x=>x[0]).DefaultIfEmpty().Average(),bars.TakeLast(16).Select(x=>x[0]).DefaultIfEmpty().Average());
     }
 
+    // Correct small metadata rounding errors using long-range kick-onset coherence. This is
+    // deliberately bounded: a melody or a half-time section must not double the playback tempo.
+    public static double RefineTempo(WaveformData wave,long duration,double metadataBpm)
+    {
+        if(wave.Columns.Count<256||duration<30000||metadataBpm is <40 or >300||!double.IsFinite(metadataBpm))return metadataBpm;
+        var resolution=duration/(double)wave.Columns.Count;var count=Math.Min(wave.Columns.Count,(int)(180000/resolution));
+        var onset=new double[count];for(var i=2;i<count;i++)onset[i]=Math.Max(0,wave.Columns[i].Low-wave.Columns[i-2].Low);
+        if(onset.Max()<.025)return metadataBpm;
+        double Score(double bpm)
+        {
+            var beat=60000/bpm;double best=0;
+            for(var phase=0;phase<48;phase++)
+            {
+                double sum=0;var n=0;
+                for(var time=beat*(2+phase/48.0);time<count*resolution;time+=beat)
+                {var index=Math.Clamp((int)Math.Round(time/resolution),1,count-2);sum+=Math.Max(onset[index],Math.Max(onset[index-1],onset[index+1]));n++;}
+                best=Math.Max(best,sum/Math.Max(1,n));
+            }return best;
+        }
+        var baseline=Score(metadataBpm);var bestScore=baseline;var chosen=metadataBpm;
+        for(var step=-12;step<=12;step++)
+        {var bpm=metadataBpm*(1+step*.0005);if(bpm is <40 or >300)continue;var score=Score(bpm);if(score>bestScore){bestScore=score;chosen=bpm;}}
+        return bestScore>baseline*1.15?chosen:metadataBpm;
+    }
+
     public static IReadOnlyList<Track> Order(IReadOnlyList<Track> tracks,IReadOnlyDictionary<long,ElectronicStructure> structures,SetPlanningOptions options,CancellationToken ct)
     {
         List<Track>? best=null;double bestCost=double.PositiveInfinity;
@@ -99,23 +124,13 @@ public static class ElectronicPhraseAnalyzer
 
     public static void PlanPair(Track a,Track b,ElectronicStructure sa,ElectronicStructure sb,SetPlanEntry outgoing,SetPlanEntry incoming)
     {
-        var bar=240000/sa.Bpm;var overlap=Math.Min(16*bar,110000); // sixteen bars; short one-beat bass swap inside it
-        var boundary=sa.Phrases.Where(p=>p.AudioEvidence&&p.PositionMs>a.DurationMs*.55&&p.PositionMs<a.DurationMs-bar*4&&p.PositionMs>=bar*12)
-            .OrderByDescending(p=>p.Strength+p.PositionMs/(double)a.DurationMs*.5).FirstOrDefault();
-        var trade=boundary?.PositionMs??(long)(sa.GridMs+Math.Floor((a.DurationMs-sa.GridMs-4*bar)/bar)*bar);
-        var fade=Math.Clamp(trade+4*bar,Math.Min(1000,a.DurationMs),a.DurationMs);
-        var start=Math.Max(0,fade-overlap);trade=(long)Math.Clamp(trade,start,fade-1);
-        var preTrade=(trade-start)*sa.Bpm/sb.Bpm;
-        var drop=sb.Phrases.Where(p=>p.AudioEvidence&&p.PositionMs>=preTrade&&p.PositionMs<b.DurationMs*.5&&p.PositionMs-preTrade+(fade-start)*sa.Bpm/sb.Bpm<b.DurationMs)
-            .OrderByDescending(p=>p.Strength).FirstOrDefault();
-        var entry=drop==null?sb.GridMs:(long)(drop.PositionMs-preTrade);
+        var bar=240000/sa.Bpm;var incomingBar=240000/sb.Bpm;
+        var count=ElectronicTransitionPlanner.OverlapBars(a,b,"genre");
+        while(count>2&&(count*bar>a.DurationMs*.25||count*incomingBar>b.DurationMs*.25))count/=2;
+        var fade=Math.Min(a.DurationMs,sa.GridMs+Math.Floor((a.DurationMs-sa.GridMs)/bar)*bar);
+        var start=Math.Max(0,fade-count*bar);var trade=start+(fade-start)*.5;
         outgoing.PlayMs=(long)start;outgoing.BassTradeMs=(long)trade;outgoing.FadeOutMs=(long)fade;
-        incoming.MixInMs=Math.Clamp(entry,0,Math.Max(0,b.DurationMs-(long)((fade-start)*sa.Bpm/sb.Bpm)-1));
-        var bars=(fade-start)/bar;
-        var warnings=new List<string>();
-        if(sa.Confidence<=.5||sb.Confidence<=.5)warnings.Add("Beat-/Taktphase geschätzt");
-        if(boundary==null)warnings.Add("Ausstieg nur aus Taktraster; kein starker Strukturwechsel");
-        if(drop==null)warnings.Add("Einstieg ohne passenden erkannten Strukturwechsel");
-        outgoing.AnalysisNote=$"Audio-Phrasen: {bars:0.#}-Takt-Blend, kurzer Basswechsel · Vocals und Lautheit nicht geprüft"+(warnings.Count==0?" · Strukturwechsel ausgerichtet":" · Bitte prüfen: "+string.Join("; ",warnings));
+        incoming.MixInMs=Math.Clamp(sb.GridMs,0,Math.Max(0,b.DurationMs-(long)((fade-start)*sa.Bpm/sb.Bpm)-1));
+        outgoing.AnalysisNote=$"Intro/Outro: {count} Takte, kurzer Basswechsel · Keine Sprünge zu Drops im Trackinneren · Bitte prüfen: Beat-/Taktphase, Vocals und Lautheit";
     }
 }

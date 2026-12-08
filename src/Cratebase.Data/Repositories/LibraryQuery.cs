@@ -20,7 +20,7 @@ public sealed partial class LibraryQuery(SqliteConnectionFactory factory) : ILib
     }
     private static readonly IReadOnlyDictionary<string,string> Columns=new Dictionary<string,string>
     {
-        ["club"]="t.club_ready",["extended"]="t.extended",["intro"]="t.intro",["trash"]="t.trash",["banger"]="t.banger",["chill"]="t.chill",["ok"]="t.ok",["melodic"]="t.melodic",["abriss"]="t.abriss",["kinky"]="t.kinky",["goodvibes"]="t.goodvibes",["depressed"]="t.depressed",["remixbootleg"]="t.remixbootleg",["party"]="t.party",["classic"]="t.classic",["dark"]="t.dark",["uplifting"]="t.uplifting",["oldschool"]="t.oldschool",["title"]="COALESCE(NULLIF(t.title,''),t.relative_path)",["artist"]="t.artist",["album"]="t.album",["albumartist"]="t.album_artist",["tracknumber"]="t.track_number",
+        ["club"]="t.club_ready",["extended"]="t.extended",["intro"]="t.intro",["trash"]="t.trash",["banger"]="t.banger",["chill"]="t.chill",["ok"]="t.ok",["melodic"]="t.melodic",["abriss"]="t.abriss",["kinky"]="t.kinky",["goodvibes"]="t.goodvibes",["depressed"]="t.depressed",["remixbootleg"]="t.remixbootleg",["party"]="t.party",["classic"]="t.classic",["dark"]="t.dark",["uplifting"]="t.uplifting",["oldschool"]="t.oldschool",["love"]="t.love",["sadlove"]="t.sadlove",["funny"]="t.funny",["custom1"]="t.custom1",["custom2"]="t.custom2",["custom3"]="t.custom3",["custom4"]="t.custom4",["custom5"]="t.custom5",["custom6"]="t.custom6",["happylove"]="t.happylove",["remixrap"]="t.remixrap",["remixmetal"]="t.remixmetal",["remixpop"]="t.remixpop",["remixothers"]="t.remixothers",["remixschlager"]="t.remixschlager",["title"]="COALESCE(NULLIF(t.title,''),t.relative_path)",["artist"]="t.artist",["album"]="t.album",["albumartist"]="t.album_artist",["tracknumber"]="t.track_number",
         ["bpm"]="t.bpm",["key"]="t.musical_key",["duration"]="t.duration_ms/1000.0",["format"]="t.format",["bitrate"]="t.bitrate_kbps",["samplerate"]="t.sample_rate_hz",["channels"]="t.channels",["filesize"]="t.file_size/1000000.0",
         ["genre"]="t.genre_raw",["subgenre"]="t.sub_genre",["year"]="t.year",["rating"]="t.rating",["playcount"]="t.play_count",["comment"]="t.comment",["comment2"]="t.comment2",["color"]="t.color_tag",["lastplayed"]="t.last_played_at",["added"]="t.date_added",["modified"]="t.date_modified",["filemodified"]="t.file_mtime",["missing"]="t.missing_since",["path"]="t.relative_path",["availability"]="CASE WHEN t.missing_since IS NOT NULL THEN 'Datei nicht erreichbar' ELSE '' END"
     };
@@ -147,8 +147,8 @@ public sealed partial class LibraryQuery(SqliteConnectionFactory factory) : ILib
         return await connection.QuerySingleAsync<TrackTotals>(new CommandDefinition($"SELECT COUNT(*) AS Count, COALESCE(SUM(t.file_size),0) AS Bytes, COALESCE(SUM(t.duration_ms),0) AS DurationMs, COALESCE(SUM(CASE WHEN t.file_size=0 THEN 1 ELSE 0 END),0) AS UnknownSizes {filter}", args, cancellationToken: ct));
     }
 
-    private const string PersonalMembershipSql="EXISTS(SELECT 1 FROM personal_track_tag own JOIN track marked ON marked.id=own.track_id WHERE own.track_id=t.id OR (marked.content_sha256 IS NOT NULL AND marked.content_sha256=t.content_sha256))";
-    private static string PersonalFlagSql(string field)=>"EXISTS(SELECT 1 FROM personal_track_tag own JOIN track marked ON marked.id=own.track_id WHERE own.field='"+field+"' AND (own.track_id=t.id OR (marked.content_sha256 IS NOT NULL AND marked.content_sha256=t.content_sha256)))";
+    private const string PersonalMembershipSql="(t.id IN(SELECT track_id FROM personal_track_tag) OR (t.content_sha256 IS NOT NULL AND t.content_sha256 IN(SELECT marked.content_sha256 FROM personal_track_tag own JOIN track marked ON marked.id=own.track_id WHERE marked.content_sha256 IS NOT NULL)))";
+    private static string PersonalFlagSql(string field)=>"(t.id IN(SELECT track_id FROM personal_track_tag WHERE field='"+field+"') OR (t.content_sha256 IS NOT NULL AND t.content_sha256 IN(SELECT marked.content_sha256 FROM personal_track_tag own JOIN track marked ON marked.id=own.track_id WHERE own.field='"+field+"' AND marked.content_sha256 IS NOT NULL)))";
     private static string PersonalProjection(string sql){foreach(var field in TrackMetadata.Fields.Where(f=>f.Kind==MetadataKind.Boolean))sql=sql.Replace(Column(field.Key),PersonalFlagSql(field.Key));return sql;}
     public async Task RecordPersonalFlagAsync(IReadOnlyCollection<long> ids,string field,bool value,CancellationToken ct=default)
     {
@@ -162,7 +162,7 @@ public sealed partial class LibraryQuery(SqliteConnectionFactory factory) : ILib
 
     public async Task SetFlagAsync(IReadOnlyCollection<long> ids,string field,bool value,CancellationToken ct=default)
     {
-        if(field is not ("club" or "extended" or "intro" or "trash" or "banger" or "chill" or "ok" or "melodic" or "abriss" or "kinky" or "goodvibes" or "depressed" or "remixbootleg" or "party" or "classic" or "dark" or "uplifting" or "oldschool")) throw new ArgumentException("Dieses Feld ist keine Track-Markierung.");
+        if(field is not ("club" or "extended" or "intro" or "trash" or "banger" or "chill" or "ok" or "melodic" or "abriss" or "kinky" or "goodvibes" or "depressed" or "remixbootleg" or "party" or "classic" or "dark" or "uplifting" or "oldschool" or "love" or "sadlove" or "funny" or "custom1" or "custom2" or "custom3" or "custom4" or "custom5" or "custom6" or "happylove" or "remixrap" or "remixmetal" or "remixpop" or "remixothers" or "remixschlager")) throw new ArgumentException("Dieses Feld ist keine Track-Markierung.");
         using var connection = factory.CreateConnection();
         using var transaction = connection.BeginTransaction();
         foreach (var chunk in ids.Chunk(400))

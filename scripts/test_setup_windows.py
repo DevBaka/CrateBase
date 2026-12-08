@@ -1,5 +1,8 @@
 import tempfile
 import os
+import io
+import hashlib
+import zipfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -7,6 +10,29 @@ import setup_windows as setup
 
 
 class InstallerTests(unittest.TestCase):
+    def test_offline_processor_rejects_changed_archive_without_overwriting_files(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root=Path(folder);target=root/'tools/rubberband-4.0.0';target.mkdir(parents=True)
+            (target/'rubberband.exe').write_bytes(b'previous executable')
+            with patch.object(setup,'BASE',root),patch.object(setup.urllib.request,'urlopen',return_value=io.BytesIO(b'untrusted archive')):
+                with self.assertRaisesRegex(RuntimeError,'SHA-256'):
+                    setup.install_rubberband()
+            self.assertEqual((target/'rubberband.exe').read_bytes(),b'previous executable')
+
+    def test_offline_processor_extracts_only_known_entries(self):
+        package=io.BytesIO()
+        with zipfile.ZipFile(package,'w') as archive:
+            for name in ('rubberband.exe','sndfile.dll','COPYING.txt','README.txt'):
+                archive.writestr('rubberband-4.0.0-gpl-executable-windows/'+name,b'fixture')
+            archive.writestr('../../outside.txt',b'must not be extracted')
+        content=package.getvalue()
+        with tempfile.TemporaryDirectory() as folder:
+            root=Path(folder)
+            with patch.object(setup,'BASE',root),patch.object(setup,'RUBBERBAND_SHA256',hashlib.sha256(content).hexdigest().upper()),patch.object(setup.urllib.request,'urlopen',return_value=io.BytesIO(content)):
+                setup.install_rubberband()
+            self.assertEqual({p.name for p in (root/'tools/rubberband-4.0.0').iterdir()},{'rubberband.exe','sndfile.dll','COPYING.txt','README.txt'})
+            self.assertFalse((root/'outside.txt').exists())
+
     def test_arc_and_amd_select_directml_without_nvidia_tools(self):
         for vendor in ('PCI\\VEN_8086&DEV_7D55', 'PCI\\VEN_1002&DEV_744C'):
             with self.subTest(vendor=vendor), patch.object(setup, 'run', return_value=vendor):

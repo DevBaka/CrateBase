@@ -8,7 +8,7 @@ public sealed partial class Collaboration
     private readonly ConcurrentDictionary<(long Root,Guid Grant,Guid Client),CollabPresence> listeners=new();
     private readonly object presenceUpdateGate=new();
     private readonly Dictionary<(Guid Grant,Guid Client),(long Sequence,DateTime Seen)> presenceVersions=[];
-    public bool HostPublicPresence {get;set;}
+    public bool HostPublicPresence {get;set;}=true;
     public void SetPublicPresence(bool visible){HostPublicPresence=visible;if(!visible)HostPresence(false);}
     private long? defaultPresenceRoot;
     internal void HostPresence(bool listening,string? title=null,string? artist=null){if(!HostPublicPresence){foreach(var key in listeners.Keys.Where(k=>k.Grant==Guid.Empty))listeners.TryRemove(key,out _);return;}if((HostRoomRoot??defaultPresenceRoot) is {} root)listeners[(root,Guid.Empty,Guid.Empty)]=new(Guid.Empty,"Host · Desktop",listening,"desktop",DateTime.UtcNow,HostRoomRoot.HasValue?"room":"own",title,artist);}
@@ -36,6 +36,6 @@ public sealed partial class Collaboration
         }
         var active=(await ReadAsync(ct)).Grants.Where(g=>g.ExpiresUtc>now&&g.Rights.Stream&&g.Rights.ListenTogether).Select(g=>g.Id).ToHashSet();
         foreach(var native in nativeRoomGrants.Values)active.Add(native.Id);
-        await context.Response.WriteAsJsonAsync(listeners.Where(p=>p.Key.Root==grant.RootId&&(p.Key.Grant==Guid.Empty||active.Contains(p.Key.Grant))).Select(p=>p.Value with{Listening=p.Value.Listening&&p.Value.LastSeenUtc>now.AddSeconds(-25)}).OrderByDescending(p=>p.Listening).ThenBy(p=>p.Name).ToArray(),ct);
+        await context.Response.WriteAsJsonAsync(listeners.Where(p=>p.Key.Root==grant.RootId&&p.Value.LastSeenUtc>now.AddSeconds(-25)&&(p.Key.Grant==Guid.Empty||active.Contains(p.Key.Grant))).Select(p=>p.Value with{Listening=p.Value.Listening&&p.Value.LastSeenUtc>now.AddSeconds(-25)}).OrderByDescending(p=>p.Listening).ThenBy(p=>p.Name).ToArray(),ct);
     }
 }

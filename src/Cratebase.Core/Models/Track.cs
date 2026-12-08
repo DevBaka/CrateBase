@@ -37,6 +37,36 @@ public sealed class Track : System.ComponentModel.INotifyPropertyChanged
     public bool Uplifting { get=>_uplifting;set { if(_uplifting==value)return;_uplifting=value;PropertyChanged?.Invoke(this,new(nameof(Uplifting))); } }
     private bool _oldschool;
     public bool Oldschool { get=>_oldschool;set { if(_oldschool==value)return;_oldschool=value;PropertyChanged?.Invoke(this,new(nameof(Oldschool))); } }
+    private bool _love;
+    public bool Love { get=>_love;set { if(_love==value)return;_love=value;PropertyChanged?.Invoke(this,new(nameof(Love))); } }
+    private bool _sadlove;
+    public bool Sadlove { get=>_sadlove;set { if(_sadlove==value)return;_sadlove=value;PropertyChanged?.Invoke(this,new(nameof(Sadlove))); } }
+    private bool _funny;
+    public bool Funny { get=>_funny;set { if(_funny==value)return;_funny=value;PropertyChanged?.Invoke(this,new(nameof(Funny))); } }
+    private bool _custom1;
+    public bool Custom1 { get=>_custom1;set { if(_custom1==value)return;_custom1=value;PropertyChanged?.Invoke(this,new(nameof(Custom1))); } }
+    private bool _custom2;
+    public bool Custom2 { get=>_custom2;set { if(_custom2==value)return;_custom2=value;PropertyChanged?.Invoke(this,new(nameof(Custom2))); } }
+    private bool _custom3;
+    public bool Custom3 { get=>_custom3;set { if(_custom3==value)return;_custom3=value;PropertyChanged?.Invoke(this,new(nameof(Custom3))); } }
+    private bool _custom4;
+    public bool Custom4 { get=>_custom4;set { if(_custom4==value)return;_custom4=value;PropertyChanged?.Invoke(this,new(nameof(Custom4))); } }
+    private bool _custom5;
+    public bool Custom5 { get=>_custom5;set { if(_custom5==value)return;_custom5=value;PropertyChanged?.Invoke(this,new(nameof(Custom5))); } }
+    private bool _custom6;
+    public bool Custom6 { get=>_custom6;set { if(_custom6==value)return;_custom6=value;PropertyChanged?.Invoke(this,new(nameof(Custom6))); } }
+    private bool _happylove;
+    public bool Happylove { get=>_happylove;set { if(_happylove==value)return;_happylove=value;PropertyChanged?.Invoke(this,new(nameof(Happylove))); } }
+    private bool _remixrap;
+    public bool Remixrap { get=>_remixrap;set { if(_remixrap==value)return;_remixrap=value;PropertyChanged?.Invoke(this,new(nameof(Remixrap))); } }
+    private bool _remixmetal;
+    public bool Remixmetal { get=>_remixmetal;set { if(_remixmetal==value)return;_remixmetal=value;PropertyChanged?.Invoke(this,new(nameof(Remixmetal))); } }
+    private bool _remixpop;
+    public bool Remixpop { get=>_remixpop;set { if(_remixpop==value)return;_remixpop=value;PropertyChanged?.Invoke(this,new(nameof(Remixpop))); } }
+    private bool _remixothers;
+    public bool Remixothers { get=>_remixothers;set { if(_remixothers==value)return;_remixothers=value;PropertyChanged?.Invoke(this,new(nameof(Remixothers))); } }
+    private bool _remixschlager;
+    public bool Remixschlager { get=>_remixschlager;set { if(_remixschlager==value)return;_remixschlager=value;PropertyChanged?.Invoke(this,new(nameof(Remixschlager))); } }
     private bool _classic;
     public bool Classic { get=>_classic;set { if(_classic==value)return;_classic=value;PropertyChanged?.Invoke(this,new(nameof(Classic))); } }
     private bool _party;
@@ -45,6 +75,11 @@ public sealed class Track : System.ComponentModel.INotifyPropertyChanged
     public bool Chill { get=>_chill;set { if(_chill==value)return;_chill=value;PropertyChanged?.Invoke(this,new(nameof(Chill))); } }
     private bool _banger;
     public bool Banger { get=>_banger;set { if(_banger==value)return;_banger=value;PropertyChanged?.Invoke(this,new(nameof(Banger))); } }
+    [System.Text.Json.Serialization.JsonIgnore]
+    public IReadOnlySet<string> OwnTagFlags {get;set;}=new HashSet<string>();
+    private IReadOnlyDictionary<string,string> _peerTagAuthors=new Dictionary<string,string>();
+    [System.Text.Json.Serialization.JsonIgnore]
+    public IReadOnlyDictionary<string,string> PeerTagAuthors {get=>_peerTagAuthors;set{_peerTagAuthors=value;PropertyChanged?.Invoke(this,new(nameof(PeerTagAuthors)));}}
     private string _peerTrashNote="",_peerBangerNote="";
     public string PeerTrashNote {get=>_peerTrashNote;set{if(_peerTrashNote==value)return;_peerTrashNote=value;PropertyChanged?.Invoke(this,new(nameof(PeerTrashNote)));}}
     public string PeerBangerNote {get=>_peerBangerNote;set{if(_peerBangerNote==value)return;_peerBangerNote=value;PropertyChanged?.Invoke(this,new(nameof(PeerBangerNote)));}}

@@ -13,16 +13,21 @@ public sealed partial class WorkspaceWindow
         if(ids.Count==0)return;
         if(_syncActive) { Status("Während des Abgleichs sind Änderungen gesperrt.");return; }
         await _query.SetFlagAsync(ids,field,value);await _query.RecordPersonalFlagAsync(ids,field,value);
+        var ownFlags=await _query.PersonalFlagsAsync(ids);
         _updatingClub=true;
         try
         {
             foreach(var track in _panes.SelectMany(p=>p.Tracks).Concat(_player.CurrentTrack==null?Array.Empty<Track>():[_player.CurrentTrack]).Where(t=>ids.Contains(t.Id)))
-                switch(field) { case "club":track.ClubReady=value;break;case "extended":track.Extended=value;break;case "intro":track.Intro=value;break;case "trash":track.Trash=value;break;case "banger":track.Banger=value;break;case "chill":track.Chill=value;break;case "ok":track.Ok=value;break;case "melodic":track.Melodic=value;break;case "abriss":track.Abriss=value;break;case "kinky":track.Kinky=value;break;case "goodvibes":track.GoodVibes=value;break;case "depressed":track.Depressed=value;break;case "remixbootleg":track.RemixBootleg=value;break;case "party":track.Party=value;break;case "classic":track.Classic=value;break;case "dark":track.Dark=value;break;case "uplifting":track.Uplifting=value;break;case "oldschool":track.Oldschool=value;break; }
+            {
+                track.OwnTagFlags=ownFlags.GetValueOrDefault(track.Id)??new HashSet<string>();
+                switch(field) { case "club":track.ClubReady=value;break;case "extended":track.Extended=value;break;case "intro":track.Intro=value;break;case "trash":track.Trash=value;break;case "banger":track.Banger=value;break;case "chill":track.Chill=value;break;case "ok":track.Ok=value;break;case "melodic":track.Melodic=value;break;case "abriss":track.Abriss=value;break;case "kinky":track.Kinky=value;break;case "goodvibes":track.GoodVibes=value;break;case "depressed":track.Depressed=value;break;case "remixbootleg":track.RemixBootleg=value;break;case "party":track.Party=value;break;case "classic":track.Classic=value;break;case "dark":track.Dark=value;break;case "uplifting":track.Uplifting=value;break;case "oldschool":track.Oldschool=value;break; case "love":track.Love=value;break; case "sadlove":track.Sadlove=value;break; case "funny":track.Funny=value;break; case "custom1":track.Custom1=value;break; case "custom2":track.Custom2=value;break; case "custom3":track.Custom3=value;break; case "custom4":track.Custom4=value;break; case "custom5":track.Custom5=value;break; case "custom6":track.Custom6=value;break; case "happylove":track.Happylove=value;break; case "remixrap":track.Remixrap=value;break; case "remixmetal":track.Remixmetal=value;break; case "remixpop":track.Remixpop=value;break; case "remixothers":track.Remixothers=value;break; case "remixschlager":track.Remixschlager=value;break; }
+                track.PeerTagAuthors=track.PeerTagAuthors;
+            }
         }
         finally { _updatingClub=false; }
         if(_server?.Collaboration is {} sharedStore)
             foreach(var id in ids)try{await sharedStore.EnsureTaggedMembershipAsync(id,field,value);}catch(Exception ex) when(ex is System.IO.IOException or UnauthorizedAccessException){Status("Markierung gespeichert · gemeinsame Kopie ausstehend: "+ex.Message);}
-        if(field is "trash" or "banger")foreach(var id in ids)if(await _tracks.GetByIdAsync(id) is {} marked)await PublishCommunityFlagAsync(marked,field,value);
+        foreach(var id in ids)if(await _tracks.GetByIdAsync(id) is {} marked)await PublishCommunityFlagAsync(marked,field,value);
         foreach(var pane in _panes.Where(p=>p.Source.Kind is LibraryTargetKind.SmartPlaylist or LibraryTargetKind.PersonalCollection||p.Sort==field||p.Options.Filters.Any(f=>f.Field==field)||p.SearchField==field))await pane.ReloadAsync();
         if(field=="club")await RefreshClub();
     }

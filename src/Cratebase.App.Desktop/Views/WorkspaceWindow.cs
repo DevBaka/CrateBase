@@ -70,6 +70,8 @@ public sealed partial class WorkspaceWindow : Window
     private readonly ClubMediaExporter? _clubExporter;
     private readonly ICuePointRepository? _planningCues;
     private SetPlanningView? _planningView;
+    private LiveDjWindow? _liveDjWindow;
+    private VisualizerWindow? _visualizerWindow;
     private readonly WindowsMidiInput _midi = new();
     private WindowsMediaSession? _mediaSession;
     private WorkspaceSettings _settings = new();
@@ -129,6 +131,7 @@ public sealed partial class WorkspaceWindow : Window
             await Safe(InitializeAsync);
             await Safe(InitializeKeyboardAsync);
             await Safe(InitializeServerAsync);
+            await Safe(RestorePlaybackResumeAsync);
             await Safe(InitializeDjLibrariesAsync);
             if(OperatingSystem.IsWindows() && TryGetPlatformHandle() is {HandleDescriptor:"HWND"} handle)
                 await Safe(()=> { _mediaSession=new WindowsMediaSession(handle.Handle,_player,async field=> {if(!_keyboardSuspended&&!_closing&&!OwnedWindows.Any(w=>w.IsVisible))await TogglePlayerFlag(field);});_mediaSession.SetTagMode(_keyboard.ActiveProfile.MediaKeysTagMode); return Task.CompletedTask; });
@@ -157,7 +160,7 @@ public sealed partial class WorkspaceWindow : Window
         var header=new Grid { RowDefinitions=new("Auto,Auto"),ColumnDefinitions=new("Auto,*"), Margin=new Thickness(0,0,0,14) };
         var brand=new StackPanel { Orientation=Orientation.Horizontal, Spacing=12 };
         brand.Children.Add(new TextBlock { Text="CRATEBASE", FontSize=23,FontWeight=FontWeight.Bold,Foreground=Accent,VerticalAlignment=VerticalAlignment.Center });
-        var workspace=new ComboBox { ItemsSource=new[] { "Library Workspace", "Set Recorder", "Set & Transition Planning" },SelectedIndex=0,MinWidth=190,VerticalAlignment=VerticalAlignment.Center };
+        var workspace=new ComboBox { ItemsSource=new[] { "Library Workspace", "Set Recorder", "Set & Transition Planning", "Live DJ / Radio Studio" },SelectedIndex=0,MinWidth=190,VerticalAlignment=VerticalAlignment.Center };
         brand.Children.Add(workspace);
         var recordingIndicator=new TextBlock {Text="● REC",Foreground=Brushes.OrangeRed,VerticalAlignment=VerticalAlignment.Center};
         recordingIndicator.Bind(IsVisibleProperty,new Binding(nameof(MainViewModel.IsRecording)){Source=_recorder}); brand.Children.Add(recordingIndicator);
@@ -175,6 +178,7 @@ public sealed partial class WorkspaceWindow : Window
         tools.Children.Add(Button("MIDI",MidiDialog));
         tools.Children.Add(Button("Stems",StemDialogAsync));
         tools.Children.Add(Button("Handy-Server",ServerDialogAsync));
+        tools.Children.Add(Button("Visualizer & Stream",async()=>{if(_server==null)throw new InvalidOperationException("Visualizer-Server nicht verfügbar.");if(!_server.IsRunning){var local=System.Text.Json.JsonSerializer.Deserialize<Cratebase.Server.ServerSettings>(System.Text.Json.JsonSerializer.Serialize(_serverSettings))!;local.AllowLan=false;local.WebEnabled=false;await _server.StartAsync(local);}if(_visualizerWindow!=null){_visualizerWindow.Activate();return;}_visualizerWindow=new VisualizerWindow(_server);_visualizerWindow.Closed+=(_,_)=>_visualizerWindow=null;_visualizerWindow.Show(this);}));
         tools.Children.Add(Button("Collections & Collab",CollaborationDialogAsync));
         tools.Children.Add(Button("KI-Vorsortierung",LibraryPresortAsync));tools.Children.Add(Button("Auto-Shuffle",AutoShuffleDialogAsync));tools.Children.Add(Button("Hörhistorie",ListeningHistoryDialogAsync));
         tools.Children.Add(_keyboardButton);tools.Children.Add(_globalKeysToggle);
@@ -236,6 +240,7 @@ public sealed partial class WorkspaceWindow : Window
         Grid.SetRow(_planningView,1);Grid.SetRowSpan(_planningView,2);shell.Children.Add(_planningView);
         workspace.SelectionChanged+=async (_,_)=>await Safe(async ()=>
         {
+            if(workspace.SelectedIndex==3){workspace.SelectedIndex=0;if(_server==null)throw new InvalidOperationException("Server zuerst aktivieren.");if(_liveDjWindow!=null){_liveDjWindow.Activate();return;}_liveDjWindow=new LiveDjWindow(_server,_player,()=>{var pane=_panes[_active];var track=_tables[_active].SelectedItems.OfType<Track>().FirstOrDefault()??pane.Tracks.FirstOrDefault();return(track?.Id,new TrackQuery(pane.Source,pane.Search,pane.Sort,pane.Descending,500,0,pane.Options.Filters,pane.SearchField));},_query,async(id,ct)=>{var track=await _tracks.GetByIdAsync(id,ct);return track==null?null:await _player.TryLoadTraktorWaveformAsync(track,ct);},_state);_liveDjWindow.Closed+=(_,_)=>_liveDjWindow=null;_liveDjWindow.Show(this);return;}
             var recording=workspace.SelectedIndex==1;
             var planning=workspace.SelectedIndex==2;
             body.IsVisible=!recording&&!planning; _favoriteExpander.IsVisible=!recording&&!planning;
@@ -258,7 +263,7 @@ public sealed partial class WorkspaceWindow : Window
         foreach(var item in new[] { ("⏮","PreviousCommand"),("⏯","ToggleCommand"),("⏭","NextCommand") }) { var b=new Button { Content=item.Item1,Padding=new Thickness(12) }; b.Bind(Avalonia.Controls.Button.CommandProperty,new Binding(item.Item2)); transport.Children.Add(b); }
         transportBox.Children.Add(transport);
         var volume=new Slider { Minimum=0,Maximum=100,HorizontalAlignment=HorizontalAlignment.Stretch }; volume.Bind(Slider.ValueProperty,new Binding("Volume") { Mode=BindingMode.TwoWay });ToolTip.SetTip(volume,"Lautstärke");transportBox.Children.Add(volume);AddListeningModeControls(transportBox);player.Children.Add(transportBox);
-        var waveArea=new Grid { RowDefinitions=new("Auto,Auto,Auto"),Margin=new Thickness(10,8),VerticalAlignment=VerticalAlignment.Center };
+        var waveArea=new Grid { RowDefinitions=new("Auto,Auto,Auto,Auto"),Margin=new Thickness(10,8),VerticalAlignment=VerticalAlignment.Center };
         var info=new Grid { ColumnDefinitions=new("*,Auto"),Margin=new Thickness(0,0,0,5) };
         var names=new StackPanel();names.Children.Add(BoundText("Title",14));names.Children.Add(BoundText("Artist",11));info.Children.Add(names);
         var time=BoundText("Time",11);time.Margin=new Thickness(10,0,0,0);time.VerticalAlignment=VerticalAlignment.Center;Grid.SetColumn(time,1);info.Children.Add(time);waveArea.Children.Add(info);
@@ -266,6 +271,25 @@ public sealed partial class WorkspaceWindow : Window
         wave.Bind(WaveformView.WaveformProperty,new Binding("Waveform")); wave.Bind(WaveformView.ProgressProperty,new Binding("Progress")); wave.Bind(WaveformView.SeekCommandProperty,new Binding("SeekCommand")); wave.Bind(WaveformView.IsLoadingProperty,new Binding("IsWaveformLoading"));
         Grid.SetRow(wave,1);waveArea.Children.Add(wave);
         var waveStatus=BoundText("WaveformStatus",10); waveStatus.Foreground=Muted; Grid.SetRow(waveStatus,2); waveArea.Children.Add(waveStatus);
+        var transition=new PlayerTransitionView(async ct=>
+        {
+            if(!_player.FollowingRoom||_server?.Collaboration?.DesktopRoomRoot is not {} root)return null;
+            var room=await _server.ReadListeningRoomAsync(root,ct:ct);if(room.MixStyle=="off")return null;
+            var plan=await _server.ReadLiveTransitionAsync(root,ct);
+            return new PlayerTransitionSnapshot(root,room,plan,room.Queue.Skip(room.Index+1).FirstOrDefault()?.Title??"Wird ausgewählt …",_player.CurrentTrack?.Id==room.Track?.Id?_player.Waveform:null);
+        },async (selected,markers,ct)=>
+        {
+            if(_server==null||selected.Transition.Plan is not {} plan)return;
+            if(_server.Collaboration?.DesktopRoomRoot!=selected.Root)throw new InvalidOperationException("Session inzwischen gewechselt.");
+            await _server.ReadListeningRoomAsync(selected.Root,new("markers",0,Guid.NewGuid(),plan.TrackId,Markers:markers,ExpectedNextTrackId:plan.NextTrackId),ct);
+        },async (selected,ct)=>
+        {
+            if(_server==null||selected.Transition.Plan is not {} plan)return;
+            if(_server.Collaboration?.DesktopRoomRoot!=selected.Root)throw new InvalidOperationException("Session inzwischen gewechselt.");
+            await _server.ReadListeningRoomAsync(selected.Root,new("approve-mix",0,Guid.NewGuid(),ExpectedMixKey:plan.Key),ct);
+        },_player.LocalRoomPositionMs);
+        transition.VisibilityChanged+=active=>{wave.Height=active?28:60;wave.MinHeight=active?24:40;waveStatus.IsVisible=!active;};
+        Grid.SetRow(transition,3);waveArea.Children.Add(transition);Opened+=(_,_)=>transition.Start();Closed+=(_,_)=>{_libraryPlayRequest?.Cancel();transition.Dispose();};
         waveArea.Bind(ToolTip.TipProperty,new Binding("WaveformStatus")); Grid.SetColumn(waveArea,1); player.Children.Add(waveArea);
         var flagHost=new StackPanel{Margin=new Thickness(8,6),VerticalAlignment=VerticalAlignment.Center};AddPlayerFlags(flagHost);Grid.SetColumn(flagHost,2);player.Children.Add(flagHost);shell.Children.Add(player);
         return new LayoutTransformControl { Child=shell,LayoutTransform=_uiScale };
@@ -307,15 +331,11 @@ public sealed partial class WorkspaceWindow : Window
                 column=new DataGridTemplateColumn {CellTemplate=new FuncDataTemplate<Track>((track,_)=>
                 {
                     var checkbox=new CheckBox {HorizontalAlignment=HorizontalAlignment.Center};
-                    if(definition.Key is "trash" or "banger")
-                    {
-                        var note=definition.Key=="trash"?nameof(Track.PeerTrashNote):nameof(Track.PeerBangerNote);var color=definition.Key=="trash"?Brush.Parse("#EF6470"):Brush.Parse("#FFCA57");
-                        checkbox.BorderThickness=new Thickness(2);
-                        checkbox.Bind(CheckBox.BorderBrushProperty,new Binding(note){Source=track,Converter=new Avalonia.Data.Converters.FuncValueConverter<string,IBrush>(v=>string.IsNullOrWhiteSpace(v)?Brushes.Transparent:color)});
-                        checkbox.Bind(ToolTip.TipProperty,new Binding(note){Source=track});
-                    }
-                    checkbox.Bind(CheckBox.IsCheckedProperty,new Binding(definition.Binding){Source=track,Mode=BindingMode.OneWay});
-                    checkbox.IsCheckedChanged+=async (_,_)=> { if(track==null||_updatingClub)return;await Safe(()=>SetFlag([track.Id],definition.Key,checkbox.IsChecked==true)); };return checkbox;
+                    var ownValue=new Avalonia.Data.Converters.FuncMultiValueConverter<object,bool>(_=>track!=null&&(track.OwnTagFlags.Contains(definition.Key)||(bool)typeof(Track).GetProperty(definition.Binding)!.GetValue(track)!&&!track.PeerTagAuthors.ContainsKey(definition.Key)));
+                    checkbox.Bind(CheckBox.IsCheckedProperty,new MultiBinding{Bindings={new Binding(definition.Binding){Source=track},new Binding(nameof(Track.PeerTagAuthors)){Source=track}},Converter=ownValue});
+                    checkbox.Bind(CheckBox.BackgroundProperty,new Binding(nameof(Track.PeerTagAuthors)){Source=track,Converter=new Avalonia.Data.Converters.FuncValueConverter<IReadOnlyDictionary<string,string>,IBrush>(peers=>track?.OwnTagFlags.Contains(definition.Key)==true?Accent:peers?.ContainsKey(definition.Key)==true?Brush.Parse("#3597EB"):Brushes.Transparent)});
+                    checkbox.Bind(ToolTip.TipProperty,new Binding(nameof(Track.PeerTagAuthors)){Source=track,Converter=new Avalonia.Data.Converters.FuncValueConverter<IReadOnlyDictionary<string,string>,string>(peers=>peers?.GetValueOrDefault(definition.Key) is {} names?"Auch markiert von: "+names:"Deine Markierung")});
+                    checkbox.Click+=async (_,_)=> { if(track==null||_updatingClub)return;await Safe(()=>SetFlag([track.Id],definition.Key,checkbox.IsChecked==true)); };return checkbox;
                 })};
             else column=new DataGridTextColumn {Binding=new Binding(definition.Binding){StringFormat=definition.Kind==MetadataKind.Date?"{0:dd.MM.yyyy HH:mm}":definition.Key=="filesize"?"{0:0.00}":null}};
             column.Header=header;column.Width=new DataGridLength(definition.Width);column.IsVisible=definition.DefaultVisible;
@@ -839,7 +859,7 @@ public sealed partial class WorkspaceWindow : Window
     }
     private Task SaveSettings() => _state.WriteAsync("workspace-layout",JsonSerializer.Serialize(_settings));
     private Task SaveFavorites() { _favorites.ActiveProfileName=ActiveProfile?.Name; return _favoriteStore.SaveAsync(_favorites); }
-    private void Status(string text) { if(Dispatcher.UIThread.CheckAccess()) _status.Text=text; else Dispatcher.UIThread.Post(()=>_status.Text=text); }
+    private void Status(string text) { void Show(){_status.Text=text;ToolTip.SetTip(_status,text);}if(Dispatcher.UIThread.CheckAccess()) Show(); else Dispatcher.UIThread.Post(Show); }
     private async Task Safe(Func<Task> work) { try { await work(); } catch(OperationCanceledException) { Status("Auftrag abgebrochen."); } catch(Exception ex) { Status(ex.Message); } }
     private async void OnClosing(object? sender,WindowClosingEventArgs e)
     {
@@ -851,6 +871,7 @@ public sealed partial class WorkspaceWindow : Window
         try { await _recorder.StopRecordingCommand.ExecuteAsync(null); }
         catch(Exception ex) { _closing=false; Status($"Aufnahme konnte nicht beendet werden: {ex.Message}"); return; }
         if(_recorder.IsRecording) { _closing=false; Status(_recorder.StatusMessage); return; }
+        resumeTimer?.Stop();await Safe(SavePlaybackResumeAsync);
         await Safe(async ()=> { await SaveSettings(); await SaveFavorites(); });
         try {if(_planningView!=null)await _planningView.SaveAsync();}
         catch(Exception ex){_closing=false;Status("Set-Plan konnte nicht gespeichert werden: "+ex.Message);return;}

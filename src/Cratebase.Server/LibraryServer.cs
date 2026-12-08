@@ -54,6 +54,8 @@ public sealed partial class LibraryServer(ITrackRepository tracks, ILibraryRootR
         {
             context.Response.Headers.CacheControl = "no-store";
             context.Response.Headers.XContentTypeOptions = "nosniff";
+            if(context.Request.Path.StartsWithSegments("/visualizer")){try{await HandleVisualizerAsync(context);}catch(OperationCanceledException) when(context.RequestAborted.IsCancellationRequested){}catch{if(!context.Response.HasStarted)context.Response.StatusCode=503;else context.Abort();}return;}
+            if(context.Request.Path.StartsWithSegments("/obs")){await HandleObsAsync(context);return;}
             if(_web!=null&&(context.Request.Path=="/"||context.Request.Path.StartsWithSegments("/web")))
             {
                 try{await _web.HandleAsync(context);}
@@ -130,7 +132,7 @@ public sealed partial class LibraryServer(ITrackRepository tracks, ILibraryRootR
         app.MapGet("/api/tracks/{id:long}", async (long id, CancellationToken token) => PublicTrack(await GetTrack(id, token)));
         app.MapPut("/api/flags", async (FlagChange change, CancellationToken token) =>
         {
-            if (change.Field is not ("club" or "extended" or "intro" or "trash" or "banger" or "chill" or "ok" or "melodic" or "abriss" or "kinky" or "goodvibes" or "depressed" or "remixbootleg" or "party" or "classic" or "dark" or "uplifting" or "oldschool") || change.Ids.Length is < 1 or > 250) throw new ArgumentException("Ungültige Markierung oder Track-Anzahl.");
+            if (change.Field is not ("club" or "extended" or "intro" or "trash" or "banger" or "chill" or "ok" or "melodic" or "abriss" or "kinky" or "goodvibes" or "depressed" or "remixbootleg" or "party" or "classic" or "dark" or "uplifting" or "oldschool" or "love" or "sadlove" or "funny" or "custom1" or "custom2" or "custom3" or "custom4" or "custom5" or "custom6" or "happylove" or "remixrap" or "remixmetal" or "remixpop" or "remixothers" or "remixschlager") || change.Ids.Length is < 1 or > 250) throw new ArgumentException("Ungültige Markierung oder Track-Anzahl.");
             await Write(async () => { await query.SetFlagAsync(change.Ids, change.Field, change.Value, token);await query.RecordPersonalFlagAsync(change.Ids,change.Field,change.Value,token);if(Collaboration!=null)foreach(var id in change.Ids)await Collaboration.EnsureTaggedMembershipAsync(id,change.Field,change.Value,token); }, token);
             Notify(change.Ids.Length == 1 ? change.Ids[0] : null); return Results.NoContent();
         });
@@ -304,5 +306,5 @@ public sealed partial class LibraryServer(ITrackRepository tracks, ILibraryRootR
     }
     private static object PublicTrack(Track t) => new { t.Id, t.Title, t.Artist, t.DisplayTitle, t.DisplayArtist, t.Album, t.AlbumArtist, t.TrackNumber,
         t.GenreRaw, t.SubGenre, t.Year, t.Bpm, t.MusicalKey, t.Rating, t.Comment, t.Comment2, t.ColorTag, t.Format, t.BitrateKbps,
-        t.SampleRateHz, t.Channels, t.DurationMs, t.FileSizeBytes, t.ClubReady, t.Extended, t.Intro, t.Trash, t.Banger, t.Chill, t.Ok, t.Melodic, t.Abriss, t.Kinky, t.GoodVibes, t.Depressed, t.RemixBootleg, t.Party, t.Classic, t.Dark, t.Uplifting, t.Oldschool,  t.FileAvailability, t.DateModifiedUtc };
+        t.SampleRateHz, t.Channels, t.DurationMs, t.FileSizeBytes, t.ClubReady, t.Extended, t.Intro, t.Trash, t.Banger, t.Chill, t.Ok, t.Melodic, t.Abriss, t.Kinky, t.GoodVibes, t.Depressed, t.RemixBootleg, t.Party, t.Classic, t.Dark, t.Uplifting, t.Oldschool,t.Love,t.Sadlove,t.Funny,t.Custom1,t.Custom2,t.Custom3,t.Custom4,t.Custom5,t.Custom6,  t.FileAvailability, t.DateModifiedUtc };
 }

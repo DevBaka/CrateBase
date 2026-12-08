@@ -11,6 +11,8 @@ using Cratebase.Core.Models;
 namespace Cratebase.App.Desktop.Controls;
 
 public sealed record WaveformMarker(double Progress,string Label,uint Color,bool Draggable=false,string? Id=null);
+public sealed record WaveformTimePoint(double Source,double Display);
+public sealed record WaveformRegion(double Start,double End,string Label,uint Color);
 
 /// <summary>
 /// Ersetzt den reinen Fortschritts-Slider in der Transportleiste: zeichnet die 3-Band-Waveform
@@ -21,28 +23,38 @@ public sealed record WaveformMarker(double Progress,string Label,uint Color,bool
 /// </summary>
 public sealed class WaveformView : Control
 {
+    public WaveformView(){ClipToBounds=true;}
     public double ViewStart {get;private set;}
     public double ViewLength {get;private set;}=1;
     public event Action? ViewChanged;
+    public double MaximumZoom {get;set;}=128;
     public void SetViewport(double start,double length)
     {
-        ViewLength=Math.Clamp(length,1.0/128,1);ViewStart=Math.Clamp(start,0,1-ViewLength);InvalidateVisual();ViewChanged?.Invoke();
+        var nextLength=Math.Clamp(length,1.0/Math.Max(1,MaximumZoom),AllowTimelinePadding?4:1);var nextStart=AllowTimelinePadding?Math.Clamp(start,-nextLength*.5,Math.Max(0,1-nextLength*.5)):Math.Clamp(start,0,1-nextLength);
+        if(Math.Abs(nextStart-ViewStart)<1e-12&&Math.Abs(nextLength-ViewLength)<1e-12)return;
+        ViewLength=nextLength;ViewStart=nextStart;InvalidateVisual();ViewChanged?.Invoke();
     }
     public void Zoom(double factor,double anchor)
     {
-        var length=Math.Clamp(ViewLength*factor,1.0/128,1);var relative=Math.Clamp((anchor-ViewStart)/ViewLength,0,1);
+        var length=Math.Clamp(ViewLength*factor,1.0/Math.Max(1,MaximumZoom),AllowTimelinePadding?4:1);var relative=Math.Clamp((anchor-ViewStart)/ViewLength,0,1);
         SetViewport(anchor-relative*length,length);
     }
-    private double Screen(double progress)=>(progress-ViewStart)/ViewLength*Bounds.Width;
-    private double Timeline(double x)=>Math.Clamp(ViewStart+x/Math.Max(1,Bounds.Width)*ViewLength,0,1);
+    private IReadOnlyList<WaveformTimePoint>? timeMap;
+    public IReadOnlyList<WaveformTimePoint>? TimeMap{get=>timeMap;set{if((timeMap??[]).SequenceEqual(value??[]))return;timeMap=value;_rgbSource=null;InvalidateVisual();}}
+    public double Warp(double value,bool inverse=false){var points=timeMap;if(points==null||points.Count==0)return value;double X(WaveformTimePoint p)=>inverse?p.Display:p.Source;double Y(WaveformTimePoint p)=>inverse?p.Source:p.Display;if(value<=X(points[0]))return Y(points[0])+value-X(points[0]);for(var i=1;i<points.Count;i++)if(value<=X(points[i]))return Y(points[i-1])+(value-X(points[i-1]))/(X(points[i])-X(points[i-1]))*(Y(points[i])-Y(points[i-1]));return Y(points[^1])+value-X(points[^1]);}
+    private double Screen(double progress)=>(Warp(progress)-ViewStart)/ViewLength*Bounds.Width;
+    private double Timeline(double x)=>Math.Clamp(Warp(ViewStart+x/Math.Max(1,Bounds.Width)*ViewLength,true),0,1);
     protected override void OnPointerWheelChanged(PointerWheelEventArgs e)
     {
         if(!EnableZoom){base.OnPointerWheelChanged(e);return;}
-        Zoom(e.Delta.Y>0?.75:1.333333,Timeline(e.GetPosition(this).X));e.Handled=true;
+        Zoom(e.Delta.Y>0?.75:1.333333,Warp(Timeline(e.GetPosition(this).X)));e.Handled=true;
     }
     public bool EnableZoom {get;set;}
+    public bool AllowTimelinePadding{get;set;}
     public double BarStep {get;set;}
     public double GridOrigin {get;set;}
+    public double SnapStep {get;set;}
+    public IReadOnlyList<double>? SnapPoints {get;set;}
     private double _highlightStart,_highlightLength;
     public void Highlight(double start,double length){_highlightStart=start;_highlightLength=length;InvalidateVisual();}
     private string? _dragMarker;
@@ -51,6 +63,10 @@ public sealed class WaveformView : Control
     public event Action<string,double>? MarkerDragCompleted;
     private WriteableBitmap? _stripeBitmap;
     private WaveformRaster? _bitmapSource;
+    private WriteableBitmap? _rgbBitmap;private WaveformData? _rgbSource;
+    private double _rgbStart,_rgbLength;private int _rgbWidth,_rgbHeight;
+    public static readonly StyledProperty<IReadOnlyList<WaveformRegion>?> RegionsProperty=AvaloniaProperty.Register<WaveformView,IReadOnlyList<WaveformRegion>?>(nameof(Regions));
+    public IReadOnlyList<WaveformRegion>? Regions{get=>GetValue(RegionsProperty);set=>SetValue(RegionsProperty,value);}
     public static readonly StyledProperty<WaveformData?> WaveformProperty =
         AvaloniaProperty.Register<WaveformView, WaveformData?>(nameof(Waveform));
 
@@ -75,7 +91,7 @@ public sealed class WaveformView : Control
 
     static WaveformView()
     {
-        AffectsRender<WaveformView>(WaveformProperty, ProgressProperty, IsLoadingProperty,MarkersProperty);
+        AffectsRender<WaveformView>(WaveformProperty, ProgressProperty, IsLoadingProperty,MarkersProperty,RegionsProperty);
     }
 
     public WaveformData? Waveform
@@ -107,6 +123,7 @@ public sealed class WaveformView : Control
     public override void Render(DrawingContext context)
     {
         var bounds = new Rect(Bounds.Size);
+        using var clip=context.PushClip(bounds);
         context.FillRectangle(BackgroundBrush, bounds);
 
         var data = Waveform;
@@ -114,7 +131,7 @@ public sealed class WaveformView : Control
         var width = Bounds.Width;
         var mid = height / 2;
 
-        if(data?.Raster is { } raster && width>0)
+        if(data?.Raster is { } raster && width>0&&timeMap==null)
         {
             if(!ReferenceEquals(_bitmapSource,raster))
             {
@@ -133,26 +150,15 @@ public sealed class WaveformView : Control
         }
         else
         {
-            var count = Math.Min(data.Columns.Count,Math.Max(1,(int)Math.Ceiling(width)));
-            var barWidth = width / count;
-
-            for (var i = 0; i < count; i++)
-            {
-                var from=Math.Min(data.Columns.Count-1,(int)((ViewStart+ViewLength*i/count)*data.Columns.Count));
-                var to=Math.Min(data.Columns.Count,Math.Max(from+1,(int)((ViewStart+ViewLength*(i+1)/count)*data.Columns.Count)));
-                float low=0,midPeak=0,high=0;
-                for(var j=from;j<to;j++)
-                {
-                    low=Math.Max(low,data.Columns[j].Low);midPeak=Math.Max(midPeak,data.Columns[j].Mid);high=Math.Max(high,data.Columns[j].High);
-                }
-                var column = new WaveformColumn(low,midPeak,high);
-                var x = i * barWidth;
-                DrawBand(context, LowBrush, x, mid, barWidth, column.Low, height);
-                DrawBand(context, MidBrush, x, mid, barWidth, column.Mid, height * 0.72);
-                DrawBand(context, HighBrush, x, mid, barWidth, column.High, height * 0.46);
-            }
+            RenderRgb(context,data,bounds);
         }
 
+        foreach(var region in Regions??[])
+        {
+            var left=Math.Max(0,Screen(region.Start));var right=Math.Min(width,Screen(region.End));if(right<=left)continue;
+            context.FillRectangle(new SolidColorBrush(Color.FromUInt32(region.Color)),new Rect(left,0,right-left,height));
+            if(right-left>85&&height>40)context.DrawText(new FormattedText(region.Label,System.Globalization.CultureInfo.CurrentCulture,FlowDirection.LeftToRight,Typeface.Default,10,Brushes.White),new Point(left+3,height-22));
+        }
         if(BarStep>0&&BarStep/ViewLength*width>12)
         {
             var first=(int)Math.Ceiling((ViewStart-GridOrigin)/BarStep);
@@ -168,7 +174,8 @@ public sealed class WaveformView : Control
             context.DrawRectangle(new SolidColorBrush(Color.Parse("#224CC3FF")),new Pen(Brushes.LightBlue,1),viewport);
         }
         var progressX = Screen(Math.Clamp(Progress, 0, 1));
-        context.DrawLine(new Pen(ProgressBrush, 2), new Point(progressX, 0), new Point(progressX, height));
+        if(double.IsFinite(progressX)&&progressX>=0&&progressX<=width)
+            context.DrawLine(new Pen(ProgressBrush, 2), new Point(progressX, 0), new Point(progressX, height));
         var markerIndex=0;
         foreach(var marker in Markers??[])
         {
@@ -179,7 +186,9 @@ public sealed class WaveformView : Control
             if(marker.Label.Length>0)
             {
                 var text=new FormattedText(marker.Label,System.Globalization.CultureInfo.CurrentCulture,FlowDirection.LeftToRight,Typeface.Default,10,brush);
-                context.DrawText(text,new Point(Math.Clamp(x+3,0,Math.Max(0,width-text.Width)),(markerIndex++%3)*12));
+                var labelPoint=new Point(Math.Clamp(x+3,0,Math.Max(0,width-text.Width)),(markerIndex++%3)*12);
+                context.FillRectangle(new SolidColorBrush(Color.Parse("#D908090B")),new Rect(labelPoint.X,labelPoint.Y,text.Width+2,12));
+                context.DrawText(text,labelPoint);
             }
         }
     }
@@ -187,7 +196,32 @@ public sealed class WaveformView : Control
     protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e)
     {
         _stripeBitmap?.Dispose(); _stripeBitmap=null; _bitmapSource=null;
+        _rgbBitmap?.Dispose();_rgbBitmap=null;_rgbSource=null;
         base.OnDetachedFromVisualTree(e);
+    }
+
+    private void RenderRgb(DrawingContext context,WaveformData data,Rect bounds)
+    {
+        var width=Math.Clamp((int)Math.Ceiling(bounds.Width),1,4096);var height=Math.Clamp((int)Math.Ceiling(bounds.Height),1,512);
+        if(_rgbBitmap==null||!ReferenceEquals(_rgbSource,data)||_rgbStart!=ViewStart||_rgbLength!=ViewLength||_rgbWidth!=width||_rgbHeight!=height)
+        {
+            var pixels=new byte[width*height*4];
+            for(var x=0;x<width;x++)
+            {
+                var position=Warp(ViewStart+ViewLength*(x+.5)/width,true);if(position<0||position>=1)continue;
+                var from=Math.Clamp((int)(Warp(ViewStart+ViewLength*x/width,true)*data.Columns.Count),0,data.Columns.Count-1);
+                var to=Math.Clamp((int)(Warp(ViewStart+ViewLength*(x+1)/width,true)*data.Columns.Count),from+1,data.Columns.Count);
+                float low=0,mid=0,high=0;for(var i=from;i<to;i++){var c=data.Columns[i];low=Math.Max(low,c.Low);mid=Math.Max(mid,c.Mid);high=Math.Max(high,c.High);}
+                var peak=Math.Clamp(Math.Max(low,Math.Max(mid,high)),0,1);var total=Math.Max(.001f,Math.Max(low,Math.Max(mid,high)));
+                var red=(byte)Math.Clamp(25+230*low/total,0,255);var green=(byte)Math.Clamp(30+225*mid/total,0,255);var blue=(byte)Math.Clamp(40+215*high/total,0,255);
+                var half=Math.Max(1,(int)(peak*height*.48));var center=height/2;
+                for(var y=Math.Max(0,center-half);y<Math.Min(height,center+half);y++){var at=(y*width+x)*4;pixels[at]=red;pixels[at+1]=green;pixels[at+2]=blue;pixels[at+3]=255;}
+            }
+            _rgbBitmap?.Dispose();_rgbBitmap=new(new PixelSize(width,height),new Vector(96,96),PixelFormat.Rgba8888,AlphaFormat.Premul);
+            using(var buffer=_rgbBitmap.Lock())for(var row=0;row<height;row++)Marshal.Copy(pixels,row*width*4,buffer.Address+row*buffer.RowBytes,width*4);
+            _rgbSource=data;_rgbStart=ViewStart;_rgbLength=ViewLength;_rgbWidth=width;_rgbHeight=height;
+        }
+        context.DrawImage(_rgbBitmap,bounds);
     }
 
     private static void DrawBand(DrawingContext context, IBrush brush, double x, double mid, double barWidth, float amplitude, double maxHeight)
@@ -221,7 +255,7 @@ public sealed class WaveformView : Control
     protected override void OnPointerMoved(PointerEventArgs e)
     {
         base.OnPointerMoved(e);if(_dragMarker==null||Bounds.Width<=0)return;
-        _dragValue=Timeline(e.GetPosition(this).X);MarkerDragged?.Invoke(_dragMarker,_dragValue);e.Handled=true;
+        _dragValue=Timeline(e.GetPosition(this).X);if(!e.KeyModifiers.HasFlag(KeyModifiers.Shift)){var nearest=SnapPoints is {Count:>0} points?points.MinBy(p=>Math.Abs(p-_dragValue)):double.NaN;if(double.IsFinite(nearest)&&Math.Abs(nearest-_dragValue)<=Math.Max(SnapStep*.5,.000001))_dragValue=nearest;else if(SnapStep>0)_dragValue=Math.Clamp(GridOrigin+Math.Round((_dragValue-GridOrigin)/SnapStep)*SnapStep,0,1);}MarkerDragged?.Invoke(_dragMarker,_dragValue);e.Handled=true;
     }
     protected override void OnPointerReleased(PointerReleasedEventArgs e)
     {

@@ -55,4 +55,5 @@
     <Copy SourceFiles="@(ServerPackageAssembly)" DestinationFolder="$(PublishDir)" SkipUnchangedFiles="false" />
   </Target>
   <ItemGroup><Content Include="../Cratebase.Server/Web/*" Link="Web/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" /></ItemGroup>
+  <ItemGroup><Content Include="../../docs/third-party/BeatThis-LICENSE.txt" Link="Licenses/BeatThis-LICENSE.txt" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" /></ItemGroup>
 </Project>

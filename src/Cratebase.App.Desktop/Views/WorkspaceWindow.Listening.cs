@@ -23,33 +23,53 @@ public sealed partial class WorkspaceWindow
         _listeningWrite=WriteAsync();
         async Task WriteAsync(){await previous;await Safe(async()=>{if(session==null){session=_desktopListeningSession;if(session==null){var created=await ListeningHistory.CreateAsync("Desktop-Session",source);_desktopListeningSession=session=created.Id;}}await ListeningHistory.AppendAsync(session.Value,Guid.NewGuid(),track);});}
     }
+    private CancellationTokenSource? _libraryPlayRequest;
     private async Task StartLibraryPlaybackAsync(Track track,IReadOnlyList<Track> queue,LibraryTarget target)
     {
-        if(_player.FollowingRoom&&_server!=null)
+        _libraryPlayRequest?.Cancel();using var request=new CancellationTokenSource();_libraryPlayRequest=request;
+        try{await StartSelectedLibraryTrackAsync(track,queue,target,request.Token);}
+        catch(OperationCanceledException) when(request.IsCancellationRequested){}
+        finally{if(ReferenceEquals(_libraryPlayRequest,request))_libraryPlayRequest=null;}
+    }
+    private async Task StartSelectedLibraryTrackAsync(Track track,IReadOnlyList<Track> queue,LibraryTarget target,CancellationToken ct)
+    {
+        var pane=_panes[_active].Source==target?_panes[_active]:_panes.FirstOrDefault(p=>p.Source==target)??_panes[_active];
+        var source=new TrackQuery(target,pane.Search,pane.Sort,pane.Descending,Filters:pane.Options.Filters.ToArray(),SearchField:pane.SearchField);
+        // Explicit selection never falls through to an unrelated row. Automatic
+        // continuation and DJ candidate rejection have their own skip behavior.
+        var roots=await _roots.GetAllAsync(ct);string? selectedPath=null;string? recovery=null;long? resolvedFromId=null;
+        try
         {
-            var pane=_panes.FirstOrDefault(p=>p.Source==target)??_panes[_active];
-            var roots=await _roots.GetAllAsync();var first=queue.ToList().FindIndex(t=>t.Id==track.Id);
-            var candidates=first>=0?queue.Skip(first):new[]{track};var skipped=0;
-            foreach(var candidate in candidates)
-            {
-                try
-                {
-                    var root=roots.FirstOrDefault(r=>r.Id==candidate.LibraryRootId)??throw new DirectoryNotFoundException("Bibliotheksordner nicht erreichbar.");
-                    await Task.Run(()=>{using var stream=new FileStream(Path.Combine(root.Path,candidate.RelativePath),FileMode.Open,FileAccess.Read,FileShare.ReadWrite|FileShare.Delete);});
-                }
-                catch(Exception ex) when(ex is IOException or UnauthorizedAccessException)
-                {
-                    await _tracks.SetFileAvailabilityAsync(candidate.Id,false);candidate.MissingSinceUtc??=DateTime.UtcNow;skipped++;continue;
-                }
-                await _tracks.SetFileAvailabilityAsync(candidate.Id,true);candidate.MissingSinceUtc=null;
-                await _server.PlayListeningSourceAsync(candidate.Id,new(target,pane.Search,pane.Sort,pane.Descending,Filters:pane.Options.Filters,SearchField:pane.SearchField));
-                if(skipped>0)Status($"{skipped} Datei(en) nicht erreichbar · markiert und übersprungen.");return;
-            }
-            Status("Keine erreichbare Datei ab dieser Auswahl. Fehlende Dateien wurden markiert; der Hörraum läuft unverändert weiter.");return;
+            var root=roots.FirstOrDefault(r=>r.Id==track.LibraryRootId)??throw new DirectoryNotFoundException("Bibliotheksordner nicht erreichbar.");
+            selectedPath=Cratebase.Server.LibraryServer.ContainedPath(root.Path,track.RelativePath);
+            await Task.Run(()=>{using var stream=new FileStream(selectedPath,FileMode.Open,FileAccess.Read,FileShare.ReadWrite|FileShare.Delete);},ct).WaitAsync(ct);
         }
-        if(_listeningTarget!=target){_listeningTarget=target;_listeningSource=target.Name;_desktopListeningSession=(await ListeningHistory.CreateAsync(target.Name,target.Name)).Id;}
-        _soloPlaybackQuery=new(target,_panes[_active].Search,_panes[_active].Sort,_panes[_active].Descending,Filters:_panes[_active].Options.Filters.ToArray(),SearchField:_panes[_active].SearchField);_soloPlaybackOffset=queue.Count;_soloPlaybackPool=null;
-        _player.ShuffleEnabled=_settings.ShufflePlayback;await _player.PlayAsync(track,queue);_player.SetContinuation(ContinueSoloAsync);
+        catch(Exception ex) when(ex is IOException or UnauthorizedAccessException)
+        {
+            ct.ThrowIfCancellationRequested();await _tracks.SetFileAvailabilityAsync(track.Id,false,ct);track.MissingSinceUtc??=DateTime.UtcNow;
+            var original=track;
+            var result=await new Cratebase.App.Desktop.Services.MissingTrackVersionResolver(_query,_roots).FindAsync(track,source,ct,true);
+            ct.ThrowIfCancellationRequested();
+            if(result.Track==null){Status($"„{track.DisplayTitle}“ nicht gestartet: Datei nicht erreichbar ({selectedPath??track.RelativePath}). Bisherige Wiedergabe läuft unverändert weiter. · "+result.Message);return;}
+            resolvedFromId=original.Id;track=result.Track;queue=queue.Select(t=>t.Id==original.Id?track:t).ToArray();
+            recovery=$"„{track.DisplayTitle}“ wiedergefunden · "+result.Message+" · Alter Collection-Pfad bleibt zur Bereinigung markiert.";
+        }
+        ct.ThrowIfCancellationRequested();await _tracks.SetFileAvailabilityAsync(track.Id,true,ct);track.MissingSinceUtc=null;
+        var automix=await DesktopAutomixPreference.ReadAsync(_state);ct.ThrowIfCancellationRequested();
+        if((_player.FollowingRoom||automix.Enabled&&automix.Root.HasValue)&&_server!=null)
+        {
+            if(automix.Enabled&&automix.Root is {} mixRoot)
+            {
+                var mode=automix.Mode;
+                if(_player.FollowingRoom&&_server.Collaboration?.DesktopRoomRoot==mixRoot){var room=await _server.ReadListeningRoomAsync(mixRoot,ct:ct);if(room.PlaybackMode is "order" or "shuffle" or "dj")mode=room.PlaybackMode;}
+                await _server.StartLiveSourceAsync(mixRoot,track.Id,source,automix.Style,ct,mode,resolvedFromId);
+            }
+            else await _server.PlayListeningSourceAsync(track.Id,source,ct,resolvedFromId);
+            if(recovery!=null)Status(recovery);return;
+        }
+        if(_listeningTarget!=target){_listeningTarget=target;_listeningSource=target.Name;_desktopListeningSession=(await ListeningHistory.CreateAsync(target.Name,target.Name,ct:ct)).Id;}
+        ct.ThrowIfCancellationRequested();_soloPlaybackQuery=source;_soloPlaybackOffset=queue.Count;_soloPlaybackPool=null;
+        _player.ShuffleEnabled=_settings.ShufflePlayback;await _player.PlayAsync(track,queue);_player.SetContinuation(ContinueSoloAsync);if(recovery!=null)Status(recovery);
     }
     private async Task AutoShuffleDialogAsync()
     {

@@ -43,7 +43,7 @@ public sealed partial class Collaboration(IWorkspaceStateStore state,ITrackRepos
     },ct);
     public async Task InitializeImportedFlagsAsync(Track track,CancellationToken ct=default)
     {
-        foreach(var flag in new[]{("club",track.ClubReady),("extended",track.Extended),("intro",track.Intro),("trash",track.Trash),("banger",track.Banger),("chill",track.Chill),("ok",track.Ok),("melodic",track.Melodic),("abriss",track.Abriss),("kinky",track.Kinky),("goodvibes",track.GoodVibes),("depressed",track.Depressed),("remixbootleg",track.RemixBootleg),("party",track.Party),("classic",track.Classic),("dark",track.Dark),("uplifting",track.Uplifting),("oldschool",track.Oldschool)})
+        foreach(var flag in new[]{("club",track.ClubReady),("extended",track.Extended),("intro",track.Intro),("trash",track.Trash),("banger",track.Banger),("chill",track.Chill),("ok",track.Ok),("melodic",track.Melodic),("abriss",track.Abriss),("kinky",track.Kinky),("goodvibes",track.GoodVibes),("depressed",track.Depressed),("remixbootleg",track.RemixBootleg),("party",track.Party),("classic",track.Classic),("dark",track.Dark),("uplifting",track.Uplifting),("oldschool",track.Oldschool),("love",track.Love),("sadlove",track.Sadlove),("funny",track.Funny),("custom1",track.Custom1),("custom2",track.Custom2),("custom3",track.Custom3),("custom4",track.Custom4),("custom5",track.Custom5),("custom6",track.Custom6),("happylove",track.Happylove),("remixrap",track.Remixrap),("remixmetal",track.Remixmetal),("remixpop",track.Remixpop),("remixothers",track.Remixothers),("remixschlager",track.Remixschlager)})
             if(flag.Item2)await query.SetFlagAsync([track.Id],flag.Item1,true,ct);
     }
     public async Task QueryFlagAsync(long id,string field,bool value,CancellationToken ct=default){await query.SetFlagAsync([id],field,value,ct);await EnsureTaggedMembershipAsync(id,field,value,ct);}
@@ -93,6 +93,9 @@ public sealed partial class Collaboration(IWorkspaceStateStore state,ITrackRepos
         if(secret.Length!=64||grant==null){context.Response.StatusCode=401;return;}
         if(grant.TransportKey!=null&&!context.Items.ContainsKey("collab-sealed")){context.Response.StatusCode=403;return;}
         var scope=await AccessScopeAsync(grant,ct);var route=context.Request.Path.Value??"";
+        if(HttpMethods.IsGet(context.Request.Method)&&route=="/api/collab/v1/automix-wave"){await HandleMixWaveAsync(context,grant,scope);return;}
+        if(HttpMethods.IsGet(context.Request.Method)&&route=="/api/collab/v1/room-radio-clock"){await HandleRadioClockAsync(context,grant);return;}
+        if(HttpMethods.IsGet(context.Request.Method)&&route.StartsWith("/api/collab/v1/room-radio/",StringComparison.Ordinal)){await HandleRadioAsync(context,grant,cache,settings,route["/api/collab/v1/room-radio/".Length..]);return;}
         if(route.StartsWith("/api/collab/v1/session-source/",StringComparison.Ordinal)){var tail=route["/api/collab/v1/session-source/".Length..];var split=tail.IndexOf('/');if(split<=0||!Guid.TryParse(tail[..split],out var sourceId))throw new ArgumentException("Session-Quelle fehlt.");await HandleSessionProxyAsync(context,grant,sourceId,tail[(split+1)..],settings,changed);return;}
         if(route=="/api/collab/v1/pair"){await HandlePairAsync(context,grant);return;}
         if(route=="/api/collab/v1/session-sources"){await HandleSessionSourcesAsync(context,grant);return;}

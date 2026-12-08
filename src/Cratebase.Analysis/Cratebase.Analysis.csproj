@@ -3,6 +3,8 @@
   <ItemGroup>
     <ProjectReference Include="..\Cratebase.Core\Cratebase.Core.csproj" />
     <EmbeddedResource Include="Scripts\history_match.py" />
+    <EmbeddedResource Include="Scripts\stem_probe.py" />
+    <EmbeddedResource Include="Scripts\beat_probe.py" />
   </ItemGroup>
 
   <PropertyGroup>

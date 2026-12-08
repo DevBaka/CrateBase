@@ -3,36 +3,39 @@ using Cratebase.Core.Models;
 namespace Cratebase.Server;
 public sealed partial class Collaboration
 {
-    private static double DjCost(Track a,Track b)
+    private static double DjCost(Track a,Track b,Room? room=null)
     {
-        if(PlaybackIdentity.Same(a,b)||a.Bpm is not >40||b.Bpm is not >40||b.DurationMs<20000||b.Trash||b.MissingSinceUtc!=null)return double.PositiveInfinity;
+        if(PlaybackIdentity.Same(a,b)||a.Bpm is not(>=40 and <=300)||b.Bpm is not(>=40 and <=300)||b.DurationMs<20000||b.Trash||b.MissingSinceUtc!=null&&room?.Source?.NativeSource==null)return double.PositiveInfinity;
         var ratio=a.Bpm.Value/b.Bpm.Value;if(ratio is <.94 or >1.06)return double.PositiveInfinity;
         var assessment=ClubSetPlanner.Assess(a,b,new(MaxBpmStep:50,AllowGenreChanges:true));
-        return assessment.Cost+Math.Abs(ratio-1)*100;
+        var progress=room==null?0:((DateTime.UtcNow-room.Started).TotalMinutes%room.DjSettings.CycleMinutes)/room.DjSettings.CycleMinutes;
+        return assessment.Cost+Math.Abs(ratio-1)*100+(room==null?0:ClubSetPlanner.EnergyCost(b,progress,room.DjSettings.EnergyFlow));
     }
     private async Task<Track?> CompatibleSourceTrackAsync(Room room,CollabGrant target,RoomSource origin,CollabGrant from,TrackQuery request,CancellationToken ct)
     {
         if(room.Index<0||room.Index>=room.Queue.Count)return null;
-        var a=await tracks.GetByIdAsync(room.Queue[room.Index].TrackId,ct);if(a?.Bpm is not >40)return null;
+        var a=await tracks.GetByIdAsync(room.Queue[room.Index].TrackId,ct);if(a?.Bpm is not(>=40 and <=300))return null;
         var filters=(request.Filters??[]).Concat(new[]{new MetadataFilter("bpm",MetadataOperator.GreaterOrEqual,(a.Bpm.Value/1.06).ToString(CultureInfo.InvariantCulture)),new MetadataFilter("bpm",MetadataOperator.LessOrEqual,(a.Bpm.Value/.94).ToString(CultureInfo.InvariantCulture))}).ToArray();
         var excluded=room.Queue.Skip(Math.Max(0,room.Index)).Select(e=>e.TrackId).Concat(origin.Played).ToHashSet();
         var best=new List<(Track Track,double Cost)>();
-        for(var offset=0;;offset+=500)
+        foreach(var candidate in await query.DjCandidatesAsync(request with{Filters=filters},a.Bpm.Value,excluded,2048,ct))
         {
-            var page=await query.QueryAsync(request with{Filters=filters,Sort="bpm",Offset=offset,Limit=500},ct);
-            foreach(var candidate in page)
-            {
-                if(excluded.Contains(candidate.Id)||!room.Preferences.Matches(candidate))continue;
-                var cost=DjCost(a,candidate);if(double.IsFinite(cost))best.Add((candidate,cost));
-            }
-            best=best.OrderBy(e=>e.Cost).ThenBy(e=>e.Track.Id).Take(128).ToList();
-            if(page.Count<500)break;
+                if(excluded.Contains(candidate.Id)||room.RejectedMixTracks.Any(t=>PlaybackIdentity.Same(t,candidate))||!room.Preferences.Matches(candidate))continue;
+                var cost=DjCost(a,candidate,room);if(double.IsFinite(cost))best.Add((candidate,cost));
         }
+        best=best.OrderBy(e=>e.Cost).ThenBy(e=>e.Track.Id).Take(128).ToList();
         var localRoots=(await roots.GetAllAsync(ct)).ToDictionary(r=>r.Id);
+        StartLiveAdvisor(room,a,best.Select(p=>p.Track).ToArray());
+        var recoveries=0;
         foreach(var pick in best)
         {
-            if(!localRoots.TryGetValue(pick.Track.LibraryRootId,out var root)||!File.Exists(LibraryServer.ContainedPath(root.Path,pick.Track.RelativePath)))continue;
-            await PrepareWebRoomTrackAsync(from,target,pick.Track.Id,ct);origin.Played.Add(pick.Track.Id);return pick.Track;
+            var playable=pick.Track;
+            if(!localRoots.TryGetValue(playable.LibraryRootId,out var root)||!Cratebase.Analysis.AudioSourceFile.HasData(LibraryServer.ContainedPath(root.Path,playable.RelativePath)))
+            {
+                if(recoveries++>=8)continue;
+                playable=await RecoverNativeSourceTrackAsync(from,origin,pick.Track,request,ct);if(playable==null)continue;
+            }
+            await PrepareWebRoomTrackAsync(from,target,playable.Id,ct);origin.Played.Add(pick.Track.Id);origin.Played.Add(playable.Id);return playable;
         }
         return null;
     }
@@ -42,7 +45,7 @@ public sealed partial class Collaboration
         var ranked=new List<(int Index,double Cost)>();
         for(var i=room.Index+1;i<room.Queue.Count;i++)
         {
-            try{ranked.Add((i,DjCost(a,await ListeningTrack(room.Queue[i].TrackId,grant,scope,ct))));}catch(KeyNotFoundException){}
+            try{var track=await ListeningTrack(room.Queue[i].TrackId,grant,scope,ct);if(!room.RejectedMixTracks.Any(t=>PlaybackIdentity.Same(t,track)))ranked.Add((i,DjCost(a,track,room)));}catch(KeyNotFoundException){}
         }
         var chosen=ranked.Where(p=>double.IsFinite(p.Cost)).OrderBy(p=>p.Cost).ThenBy(p=>p.Index).FirstOrDefault((-1,0));
         if(chosen.Index>room.Index+1){var entry=room.Queue[chosen.Index];room.Queue.RemoveAt(chosen.Index);room.Queue.Insert(room.Index+1,entry);room.Revision++;}

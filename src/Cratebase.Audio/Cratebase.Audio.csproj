@@ -2,11 +2,15 @@
 
   <ItemGroup>
     <ProjectReference Include="..\Cratebase.Core\Cratebase.Core.csproj" />
+    <ProjectReference Include="..\Cratebase.Analysis\Cratebase.Analysis.csproj" />
   </ItemGroup>
 
   <ItemGroup>
     <PackageReference Include="LibVLCSharp" Version="3.10.1" />
+    <PackageReference Include="NAudio.Wasapi" Version="2.3.0" />
   </ItemGroup>
+
+  <ItemGroup><Content Include="../../docs/third-party/NAudio-LICENSE.md" Link="ThirdParty/NAudio-LICENSE.md" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" /></ItemGroup>
 
   <PropertyGroup>
     <TargetFramework>net8.0</TargetFramework>

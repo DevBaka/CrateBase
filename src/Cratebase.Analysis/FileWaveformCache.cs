@@ -8,7 +8,7 @@ namespace Cratebase.Analysis;
 /// <summary>Waveform-Cache als eigene Binärdatei pro Track (s. IWaveformCache-Doku), nicht als DB-Blob.</summary>
 public sealed class FileWaveformCache : IWaveformCache
 {
-    private const int Magic = 0x43574632; // CWF2: validated RGB peaks, new generation algorithm
+    private const int Magic = 0x43574633; // CWF3 retains the exact decoded time base.
     private readonly string _cacheDir;
 
     public FileWaveformCache(string cacheDir)
@@ -30,13 +30,14 @@ public sealed class FileWaveformCache : IWaveformCache
         {
             await using var stream = File.OpenRead(path);
             using var reader = new BinaryReader(stream);
-            if (reader.ReadInt32() != Magic)
+            var magic=reader.ReadInt32();if (magic != Magic&&magic!=0x43574632)
             {
                 return null;
             }
 
             var count = reader.ReadInt32();
-            if(count<=0||count>200000||stream.Length!=8L+count*12L) return null;
+            var duration=magic==Magic?reader.ReadInt64():0;
+            if(count<=0||count>200000||duration<0||stream.Length!=(magic==Magic?16L:8L)+count*12L) return null;
             var columns = new WaveformColumn[count];
             for (var i = 0; i < count; i++)
             {
@@ -44,7 +45,7 @@ public sealed class FileWaveformCache : IWaveformCache
                 if(!Valid(columns[i].Low)||!Valid(columns[i].Mid)||!Valid(columns[i].High)) return null;
             }
 
-            return new WaveformData { Columns = columns };
+            return new WaveformData { Columns = columns,DurationMs=duration };
         }
         catch (IOException)
         {
@@ -64,7 +65,7 @@ public sealed class FileWaveformCache : IWaveformCache
             await using(var stream=new FileStream(temporary,FileMode.CreateNew,FileAccess.Write,FileShare.None))
             using(var writer=new BinaryWriter(stream))
             {
-                writer.Write(Magic); writer.Write(data.Columns.Count);
+                writer.Write(Magic); writer.Write(data.Columns.Count);writer.Write(data.DurationMs);
                 foreach(var column in data.Columns)
                 {
                     ct.ThrowIfCancellationRequested();

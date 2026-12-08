@@ -57,9 +57,12 @@ internal static class WorkspaceShortcutUiChecks
         Check(panes[0].Options.Filters.Count==0&&panes[0].Tracks.Any(t=>t.Id==nested.Id),"Opening a parent folder finds Windows subfolder paths without inheriting another collection's filters");
         Pump(panes[0].OpenAsync(priorSource));Check(panes[0].Options.Filters.Single().Value=="No matching title","Returning to a source restores its own metadata filters");panes[0].SetFilters([]);Until(()=>!panes[0].Busy);
         Pump(panes[0].OpenAsync(new(LibraryTargetKind.Playlist,"Other playlist",-999)));
-        foreach(var button in buttons)Click(button);
+        foreach(var button in buttons){Click(button);if(Equals(button.Content,"Remixes/Bootleg")){var menu=(Flyout)Field("_playerTagMenu").GetValue(window)!;Click(((StackPanel)menu.Content!).Children.OfType<Button>().Single(b=>Equals(b.Content,"Schlager / Ballermann")));}}
+        var love=window.GetLogicalDescendants().OfType<ToggleButton>().Single(b=>Equals(b.Content,"Love"));Click(love);var loveMenu=(Flyout)Field("_playerTagMenu").GetValue(window)!;Click(((StackPanel)loveMenu.Content!).Children.OfType<Button>().Single(b=>Equals(b.Content,"Sad")));try{Until(()=>track.Love&&track.Sadlove);}catch(Exception ex){throw new Exception("Love="+track.Love+" Sad="+track.Sadlove+" Status="+string.Join(" | ",window.GetLogicalDescendants().OfType<TextBlock>().Select(t=>t.Text).Where(t=>t!=null)),ex);}Check(!track.Happylove,"Love menu saves the selected Sad subtype without selecting Happy");
+        var customs=window.GetLogicalDescendants().OfType<ToggleButton>().Where(b=>b.Content?.ToString()?.StartsWith("Eigener Tag ")==true).ToArray();Check(customs.Length==6,"Six custom tags are available inside the expandable section");
         Until(()=>track.ClubReady&&track.Extended&&track.Intro&&track.Trash&&track.Banger&&track.Chill&&track.Ok&&track.Melodic&&track.Abriss&&track.Kinky&&track.GoodVibes&&track.Depressed&&track.RemixBootleg&&track.Party&&track.Classic&&track.Dark&&track.Uplifting&&track.Oldschool);
         var stored=Pump(tracks.GetByIdAsync(track.Id))!;
+        Check(stored.Remixschlager&&!stored.Remixmetal&&!stored.Remixothers,"Desktop remix dropdown persists Schlager / Ballermann as its exclusive subtype");
         Check(stored.ClubReady&&stored.Extended&&stored.Intro&&stored.Trash&&stored.Banger&&stored.Chill&&stored.Ok&&stored.Melodic&&stored.Abriss&&stored.Kinky&&stored.GoodVibes&&stored.Depressed&&stored.RemixBootleg&&stored.Party&&stored.Classic&&stored.Dark&&stored.Uplifting&&stored.Oldschool&&buttons.All(b=>b.IsChecked==true),"Player buttons persist all marks while a different browser source is open");
         Pump((Task)typeof(WorkspaceWindow).GetMethod("RefreshCommunityTargetsAsync",BindingFlags.Instance|BindingFlags.NonPublic)!.Invoke(window,null)!);
         Check(!window.GetLogicalDescendants().OfType<ToggleButton>().Any(b=>Equals(b.Content,"Hetzers")||Equals(b.Content,"Shared Collection")),"Default shared collection needs no manual player button");
@@ -107,8 +110,10 @@ internal static class WorkspaceShortcutUiChecks
         var missing=new Track {LibraryRootId=root.Id,RelativePath="not-here.wav",Title="Missing UI track"};missing.Id=Pump(tracks.UpsertAsync(missing));
         player.FollowRoom(track,Path.Combine(directory,track.RelativePath),1000,true,(_,_)=>Task.CompletedTask);
         var startShared=typeof(WorkspaceWindow).GetMethod("StartLibraryPlaybackAsync",BindingFlags.Instance|BindingFlags.NonPublic)!;
-        Pump((Task)startShared.Invoke(window,new object[]{missing,new[]{missing},panes[0].Source})!);
+        Pump((Task)startShared.Invoke(window,new object[]{missing,new[]{missing,track},panes[0].Source})!);
         Check(Pump(tracks.GetByIdAsync(missing.Id))!.MissingSinceUtc!=null&&player.FollowingRoom&&player.CurrentTrack?.Id==track.Id,"Missing shared-room selections are marked without stopping the current player or crashing the window");
+        var status=window.GetLogicalDescendants().OfType<TextBlock>().FirstOrDefault(t=>t.Text?.Contains("nicht gestartet: Datei nicht erreichbar")==true);
+        Check(status?.Text?.Contains(missing.DisplayTitle)==true&&Pump(tracks.GetByIdAsync(track.Id))!.MissingSinceUtc==null,"An explicit missing selection names that exact track and does not fall through to a reachable later row");
         var safe=typeof(WorkspaceWindow).GetMethod("Safe",BindingFlags.Instance|BindingFlags.NonPublic)!;
         Pump((Task)safe.Invoke(window,new object[]{new Func<Task>(()=>(Task)startShared.Invoke(window,new object[]{track,new[]{track},panes[0].Source})!)})!);
         Check(player.FollowingRoom,"Shared playback server errors are contained by the same guard used by the double-click handler");
@@ -134,6 +139,13 @@ internal static class WorkspaceShortcutUiChecks
         var layout=System.Text.Json.JsonSerializer.Deserialize<WorkspaceSettings>(Pump(state.ReadAsync("workspace-layout"))!)!;
         Check(layout.ClubExportDirectory==target&&layout.ClubExportFolders.Values.Contains("Techno/Hard Techno"),"Export dialog saves the changed destination and edited genre mapping");
         Check(File.Exists(Path.Combine(target,Cratebase.Import.ClubMediaExporter.NmlName))&&Directory.GetFiles(Path.Combine(target,"Techno","Hard Techno")).Length==1,"Export dialog completes an audio-and-NML package in the chosen folder");
+        Pump(new DesktopAutomixPreference(false).SaveAsync(state));Field("_active").SetValue(window,0);
+        Pump(panes[0].OpenAsync(new(LibraryTargetKind.Collection,"Gesamte Collection")));panes[0].Search="";panes[0].SetFilters([]);Until(()=>!panes[0].Busy);
+        var stale=new Track{LibraryRootId=root.Id,RelativePath="old-version.wav",Title="Selected version",Artist="Fixture artist",DurationMs=180000,Format="wav"};stale.Id=Pump(tracks.UpsertAsync(stale));
+        var recovered=new Track{LibraryRootId=root.Id,RelativePath="found-version.wav",Title=stale.Title,Artist=stale.Artist,DurationMs=180000,Format="wav"};File.WriteAllBytes(Path.Combine(directory,recovered.RelativePath),[0]);recovered.Id=Pump(tracks.UpsertAsync(recovered));
+        Pump((Task)startShared.Invoke(window,new object[]{stale,new[]{stale,track},panes[0].Source})!);
+        Check(player.CurrentTrack?.Id==recovered.Id&&player.CurrentTrack.Title==stale.Title,"Explicit playback recovers the uniquely matching reachable version instead of playing a different later row");
+        Check(Pump(tracks.GetByIdAsync(stale.Id))!.RelativePath==stale.RelativePath&&window.GetLogicalDescendants().OfType<TextBlock>().Any(t=>t.Text?.Contains("wiedergefunden")==true),"Recovered playback names the alternate path and leaves the stale catalog entry intact");
     }
     private static FieldInfo Field(string name)=>typeof(WorkspaceWindow).GetField(name,BindingFlags.Instance|BindingFlags.NonPublic)!;
     private static void Click(Button button)=>button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));

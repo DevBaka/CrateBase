@@ -1,0 +1,17 @@
+'use strict';
+const vm=require('node:vm'),fs=require('node:fs'),assert=require('node:assert/strict');
+const sandbox={window:{addEventListener(){}},URL,Map,Set,setTimeout,clearTimeout,setInterval,clearInterval,AbortController,console};
+vm.runInNewContext(fs.readFileSync('src/Cratebase.Server/Web/visualizer-chat.js','utf8'),sandbox);
+const chat=sandbox.window.CratebaseTwitch;
+assert.equal(chat.normalizeChannel('https://www.twitch.tv/My_Channel/'),'my_channel');
+assert.equal(chat.normalizeChannel('#example'),'example');assert.equal(chat.normalizeChannel('x\r\nPRIVMSG #other :text'),'');
+const e=chat.parseLine('@display-name=Test\\sName;emotes=25:2-6;id=a :test!user@host PRIVMSG #example :😀 Kappa');
+assert.equal(e.tags['display-name'],'Test Name');assert.equal(e.command,'PRIVMSG');assert.equal(e.message,'😀 Kappa');
+const tokens=chat.tokenize(e.message,e.tags.emotes,new Map());const native=tokens.find(token=>token.emote).emote;assert.equal(native.code,'Kappa');assert.match(native.url,/\/25\/default\/dark\/2.0$/);
+const action=chat.tokenize('\x01ACTION Kappa\x01','25:0-4',new Map());assert.equal(action[0].emote.code,'Kappa');
+const bttv=chat.bttv({channelEmotes:[{id:'one',code:'Party'}],sharedEmotes:[{id:'two',code:'Overlay',modifier:true}]});assert.equal(bttv.length,2);assert.equal(bttv[1].zero,true);assert.match(bttv[0].staticUrl,/static\/3x.webp$/);
+const ffz=chat.ffz({sets:{one:{emoticons:[{name:'Dance',urls:{'2':'https://cdn.frankerfacez.com/emote/1/2'},animated:{'2':'https://cdn.frankerfacez.com/emote/1/animated/2'}}]}}});assert.match(ffz[0].url,/animated/);assert.doesNotMatch(ffz[0].staticUrl,/animated/);
+const seven=chat.seven({emotes:[{name:'Alias',flags:1,data:{host:{url:'//cdn.7tv.app/emote/example',files:[{name:'3x.webp',static_name:'3x_static.webp',format:'WEBP'}]}}}]});assert.equal(seven[0].zero,true);assert.match(seven[0].url,/3x.webp$/);assert.match(seven[0].staticUrl,/3x_static.webp$/);
+assert.equal(chat.safeImage('https://evil.example/emote.png'),null);assert.equal(chat.safeImage('javascript:alert(1)'),null);assert.equal(chat.safeImage('https://cdn.7tv.app@evil.example/a'),null);assert.equal(chat.safeImage('//cdn.7tv.app/emote/test/3x.webp'),'https://cdn.7tv.app/emote/test/3x.webp');
+const custom=chat.tokenize('hello Party Overlay!', '', new Map(bttv.map(emote=>[emote.code,emote])));assert.equal(custom[2].emote.code,'Party');assert.equal(custom[4].text,'Overlay!');
+console.log('PASS: Twitch IRC tags and Unicode emote offsets, /me messages, native animated emotes, BTTV shared emotes, FFZ animation, 7TV aliases and zero-width modifiers, static variants and strict image-host validation');

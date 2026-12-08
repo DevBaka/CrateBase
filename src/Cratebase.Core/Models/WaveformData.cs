@@ -14,6 +14,7 @@ public sealed record WaveformRaster(int Width,int Height,byte[] Rgba);
 
 public sealed class WaveformData
 {
+    public long DurationMs {get;init;}
     public IReadOnlyList<WaveformColumn> Columns { get; init; } = [];
     public WaveformRaster? Raster { get; init; }
     public WaveformOrigin Origin { get; init; }

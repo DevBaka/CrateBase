@@ -16,7 +16,7 @@ public sealed partial class WorkspaceWindow
     private readonly WrapPanel _playerCommunityTargets=new(){Orientation=Orientation.Horizontal};
     private readonly WrapPanel[] _browserCommunityTargets=[new(){Orientation=Orientation.Horizontal},new(){Orientation=Orientation.Horizontal}];
     private readonly DispatcherTimer _communityTimer=new(){Interval=TimeSpan.FromMilliseconds(200)};
-    private readonly DispatcherTimer _communityPoll=new(){Interval=TimeSpan.FromSeconds(30)};
+    private readonly DispatcherTimer _communityPoll=new(){Interval=TimeSpan.FromSeconds(5)};
     private bool _refreshingCommunity;
     private readonly Dictionary<Guid,DataGridColumn>[] _communityColumns=[[],[]];
     private void ScheduleCommunityRefresh(){if(_closing)return;_communityTimer.Stop();_communityTimer.Start();}
@@ -25,7 +25,7 @@ public sealed partial class WorkspaceWindow
         if(_refreshingCommunity||_closing||_server?.Collaboration is not {} store)return;_refreshingCommunity=true;
         try
         {
-            var state=await store.ReadAsync();var nodes=await _playlists.GetAllNodesAsync();
+            var state=await store.ReadAsync();foreach(var pair in _playerFlags.Where(p=>p.Key.StartsWith("custom",StringComparison.Ordinal)))pair.Value.Content=state.CustomTagNames.GetValueOrDefault(pair.Key)??"Eigener Tag "+pair.Key[^1];foreach(var columns in _columns)foreach(var entry in columns.Where(c=>c.Key.StartsWith("custom",StringComparison.Ordinal)))if(entry.Value.Header is Button header)header.Content=state.CustomTagNames.GetValueOrDefault(entry.Key)??"Eigener Tag "+entry.Key[^1];var nodes=await _playlists.GetAllNodesAsync();
             var targets=state.Collections.Where(c=>nodes.Any(n=>n.Id==c.RootId)).ToArray();
             var all=_panes.SelectMany(p=>p.Tracks).Concat(_player.CurrentTrack==null?[]:new[]{_player.CurrentTrack}).ToArray();
             var ids=all.Select(t=>t.Id).ToHashSet();
@@ -56,24 +56,28 @@ public sealed partial class WorkspaceWindow
                 }
             }
             var imported=state.ImportedTracks.Where(p=>ids.Contains(p.Value)).GroupBy(p=>p.Value).ToDictionary(g=>g.Key,g=>g.Select(p=>p.Key).ToArray());
+            var ownFlags=await _query.PersonalFlagsAsync(ids);
             foreach(var track in all)
             {
-                var trash=new HashSet<string>();var banger=new HashSet<string>();
+                var trash=new HashSet<string>();var banger=new HashSet<string>();var peerFlags=new Dictionary<string,HashSet<string>>();
+                void Include(object tags,string author){foreach(var field in TrackMetadata.Fields.Where(f=>f.Kind==MetadataKind.Boolean)){var prop=tags.GetType().GetProperty(field.Key=="club"?"Club":field.Binding);if(prop?.GetValue(tags) is true){if(!peerFlags.TryGetValue(field.Key,out var authors))peerFlags[field.Key]=authors=[];authors.Add(author);}}}
                 var equivalents=new HashSet<long>{track.Id};
                 if(state.FileHashes.TryGetValue(track.Id,out var hash))foreach(var copy in state.SharedFiles.Where(p=>p.Key.EndsWith(":"+hash,StringComparison.Ordinal)))equivalents.Add(copy.Value);
                 foreach(var review in state.SharedReviews.Where(r=>equivalents.Contains(r.TrackId)&&r.AuthorId!=state.HostId))
-                {if(review.Tags.Trash==true)trash.Add(review.Author);if(review.Tags.Banger==true)banger.Add(review.Author);}
+                {Include(review.Tags,review.Author);if(review.Tags.Trash==true)trash.Add(review.Author);if(review.Tags.Banger==true)banger.Add(review.Author);}
                 foreach(var identity in equivalents.SelectMany(id=>imported.GetValueOrDefault(id)??[]).Distinct())
                 {
                     var split=identity.LastIndexOf(':');if(split<0||!Guid.TryParse(identity[..split],out var host)||!long.TryParse(identity[(split+1)..],out var remote))continue;
                     var peers=state.Connections.Where(p=>p.Cached?.HostId==host).ToArray();
                     foreach(var peer in peers)
                     {
-                        var source=store.Offline.Track(peer.Id,remote);if(source?.Trash==true)trash.Add(peer.Name+" (Besitzer)");if(source?.Banger==true)banger.Add(peer.Name+" (Besitzer)");
+                        var source=store.Offline.Track(peer.Id,remote);if(source!=null)Include(source,peer.Name+" (Besitzer)");if(source?.Trash==true)trash.Add(peer.Name+" (Besitzer)");if(source?.Banger==true)banger.Add(peer.Name+" (Besitzer)");
                     }
                     foreach(var review in state.CachedReviews.GetValueOrDefault(Collaboration.TrackIdentity(host,remote))??[])
-                    {if(peers.Any(p=>p.Cached?.ViewerId==review.AuthorId))continue;if(review.Tags.Trash==true)trash.Add(review.Author);if(review.Tags.Banger==true)banger.Add(review.Author);}
+                    {if(peers.Any(p=>p.Cached?.ViewerId==review.AuthorId))continue;Include(review.Tags,review.Author);if(review.Tags.Trash==true)trash.Add(review.Author);if(review.Tags.Banger==true)banger.Add(review.Author);}
                 }
+                track.OwnTagFlags=ownFlags.GetValueOrDefault(track.Id)??new HashSet<string>();
+                track.PeerTagAuthors=peerFlags.ToDictionary(p=>p.Key,p=>string.Join(", ",p.Value));
                 track.PeerTrashNote=trash.Count==0?"":"Trash markiert von: "+string.Join(", ",trash);
                 track.PeerBangerNote=banger.Count==0?"":"Banger markiert von: "+string.Join(", ",banger);
             }
@@ -118,7 +122,7 @@ public sealed partial class WorkspaceWindow
             {
                 var ids=copies.Select(p=>p.Value).ToHashSet();await _query.SetFlagAsync(ids.ToArray(),flag,value);
                 var updating=_updatingClub;_updatingClub=true;
-                try{foreach(var loaded in _panes.SelectMany(p=>p.Tracks).Concat(_player.CurrentTrack==null?[]:new[]{_player.CurrentTrack}).Where(t=>ids.Contains(t.Id)))if(flag=="banger")loaded.Banger=value;else loaded.Trash=value;}
+                try{foreach(var loaded in _panes.SelectMany(p=>p.Tracks).Concat(_player.CurrentTrack==null?[]:new[]{_player.CurrentTrack}).Where(t=>ids.Contains(t.Id)))typeof(Track).GetProperty(TrackMetadata.Get(flag).Binding)!.SetValue(loaded,value);}
                 finally{_updatingClub=updating;}
             }
             await store.ChangeAsync(s=>
@@ -127,7 +131,7 @@ public sealed partial class WorkspaceWindow
                 {
                     if(!Guid.TryParse(copy.Key[..32],out var collectionId)||s.Collections.FirstOrDefault(c=>c.Id==collectionId) is not {} collection)continue;
                     var previous=s.SharedReviews.FirstOrDefault(r=>r.RootId==collection.RootId&&r.TrackId==copy.Value&&r.AuthorId==s.HostId);
-                    var own=previous?.Tags??new();own=flag=="banger"?own with{Banger=value}:own with{Trash=value};
+                    var own=previous?.Tags??new();own=Collaboration.WithFlag(own,flag,value);
                     s.SharedReviews.RemoveAll(r=>r.RootId==collection.RootId&&r.TrackId==copy.Value&&r.AuthorId==s.HostId);
                     s.SharedReviews.Add(new(collection.RootId,s.HostId,Environment.MachineName,copy.Value,own,DateTime.UtcNow));
                     s.Activities.Add(new(Guid.NewGuid(),collection.RootId,s.HostId,Environment.MachineName,copy.Value,"review",flag+" = "+(value?"ja":"nein"),DateTime.UtcNow,track.DisplayTitle,track.DisplayArtist));
@@ -138,14 +142,14 @@ public sealed partial class WorkspaceWindow
         {
             var split=item.Key.LastIndexOf(':');if(split<0||!Guid.TryParse(item.Key[..split],out var host)||!long.TryParse(item.Key[(split+1)..],out var remote))continue;
             var tags=state.PersonalTags.GetValueOrDefault(Collaboration.TrackIdentity(host,remote))??new();
-            tags=flag=="banger"?tags with{Banger=value}:tags with{Trash=value};
+            tags=Collaboration.WithFlag(tags,flag,value);
             await store.SavePersonalAsync(host,remote,tags);
             await store.ChangeAsync(s=>
             {
                 foreach(var peer in s.Connections.Where(p=>p.Cached?.HostId==host&&s.Mirrors.Any(m=>m.PeerId==p.Id)))
                 {
                     var key=peer.Id.ToString("N")+":"+remote;var pending=s.PendingReviews.GetValueOrDefault(key)??new();
-                    s.PendingReviews[key]=flag=="banger"?pending with{Banger=value}:pending with{Trash=value};
+                    s.PendingReviews[key]=Collaboration.WithFlag(pending,flag,value);
                 }
             });
         }

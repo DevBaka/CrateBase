@@ -57,6 +57,16 @@ internal static class MissingPlaybackChecks
             Check(Pump(tracks.GetByIdAsync(queue[0].Id))!.MissingSinceUtc==null,"Releasing a locked file restores its availability on next playback");
         }
         Check(notices.Any(n=>n.Contains("übersprungen")),"Skipped tracks produce a clear status notification");
+        var positioned=new PositionedAudio();using var roomPlayer=new WorkspacePlayer(positioned,roots,null!,null!,new Stripes(),tracks);
+        roomPlayer.FollowRoom(queue[0],Path.Combine(directory,"rendered-mix.flac"),120000,true,(_,_)=>Task.CompletedTask);
+        Check(positioned.Start==TimeSpan.FromSeconds(120)&&positioned.Volume>.1&&positioned.Seeks==0&&positioned.Plays==1,"Room playback supplies its initial native offset before playing without a muted polling/seek round trip");
+        roomPlayer.FollowRoom(queue[0],Path.Combine(directory,"rendered-mix.flac"),120010,true,(_,_)=>Task.CompletedTask);
+        Check(positioned.Loads.Count==1&&positioned.Plays==1,"Immediate room polls do not restart a natively positioned load");
+        roomPlayer.FollowRoom(queue[1],Path.Combine(directory,"next-source.wav"),60000,true,(_,_)=>Task.CompletedTask);
+        Check(positioned.Start==TimeSpan.FromSeconds(60)&&positioned.Loads.Count==2,"A mixed handoff resumes B at its already mixed position instead of zero");
+        roomPlayer.FollowRoom(queue[1],Path.Combine(directory,"next-source.wav"),90000,true,(_,_)=>Task.CompletedTask);
+        Thread.Sleep(1100);roomPlayer.FollowRoom(queue[1],Path.Combine(directory,"next-source.wav"),91100,true,(_,_)=>Task.CompletedTask);
+        Check(positioned.Seeks==1,"A seek during native startup is retained and applied once the source is ready");
     }
     private static T Pump<T>(Task<T> task){Until(()=>task.IsCompleted);return task.GetAwaiter().GetResult();}
     private static void Pump(Task task){Until(()=>task.IsCompleted);task.GetAwaiter().GetResult();}
@@ -65,13 +75,14 @@ internal static class MissingPlaybackChecks
     private static void Check(bool value,string text){if(!value)throw new Exception(text);Console.WriteLine("PASS: "+text);}
     private sealed class Stripes:ITrackWaveformSource
     {public Task<WaveformData?> TryLoadAsync(Track track,CancellationToken ct=default)=>Task.FromResult<WaveformData?>(new(){Columns=[new(.1f,.2f,.3f)]});}
-    private sealed class Audio:IAudioPlayer
+    private class Audio:IAudioPlayer
     {
-        public List<string> Loads {get;}=new();public PlaybackState State {get;private set;}
+        public List<string> Loads {get;}=new();public PlaybackState State {get;private set;}public int Seeks,Plays;
         public TimeSpan Position=>TimeSpan.Zero;public TimeSpan Duration=>TimeSpan.FromSeconds(180);public float Volume {get;set;}
         public event EventHandler? PlaybackEnded;public event EventHandler? PositionChanged {add{}remove{}}
         public void End(){State=PlaybackState.Stopped;PlaybackEnded?.Invoke(this,EventArgs.Empty);}
-        public void Load(string path)=>Loads.Add(path);public void Play()=>State=PlaybackState.Playing;public void Pause()=>State=PlaybackState.Paused;public void Stop()=>State=PlaybackState.Stopped;
-        public void Seek(TimeSpan position){}public void Dispose(){}
+        public void Load(string path)=>Loads.Add(path);public void Play(){Plays++;State=PlaybackState.Playing;}public void Pause()=>State=PlaybackState.Paused;public void Stop()=>State=PlaybackState.Stopped;
+        public void Seek(TimeSpan position){Seeks++;}public void Dispose(){}
     }
+    private sealed class PositionedAudio:Audio,IPositionedAudioPlayer{public TimeSpan Start;public void LoadAt(string path,TimeSpan position){Start=position;Load(path);}}
 }

@@ -1,6 +1,7 @@
 using System.Runtime.InteropServices;
 namespace Cratebase.App.Desktop.Services;
 
+public sealed record MidiPacket(long TimestampTicks,int Status,int Number,int Value,long DeviceMilliseconds);
 public sealed record MidiBinding(int Slot, int Channel, int Message, int Number);
 public sealed class WindowsMidiInput : IDisposable
 {
@@ -18,6 +19,7 @@ public sealed class WindowsMidiInput : IDisposable
     private readonly MidiCallback _callback;
     private readonly HashSet<(int,int,int)> _pressed=new();
     public event Action<int,int,int>? Pressed;
+    public event Action<MidiPacket>? Received;
     public WindowsMidiInput() { _callback=Callback; }
     public static IReadOnlyList<string> Devices()
     {
@@ -38,6 +40,7 @@ public sealed class WindowsMidiInput : IDisposable
     {
         if(message!=0x3C3) return;
         var data=param1.ToInt64(); var status=(int)(data&255); var kind=status&0xF0; var channel=status&15; var number=(int)((data>>8)&127); var value=(int)((data>>16)&127);
+        Received?.Invoke(new(System.Diagnostics.Stopwatch.GetTimestamp(),status,number,value,param2.ToInt64()));
         if(kind is not (0x80 or 0x90 or 0xB0)) return;
         var key=(channel,kind==0x80 ? 0x90 : kind,number);
         var down=kind==0x90 ? value>0 : kind==0xB0 && value>=64;

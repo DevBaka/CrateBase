@@ -12,9 +12,9 @@ public sealed class ListeningSessionStore(IWorkspaceStateStore state,IPlaylistRe
     {
         var session=new ListeningSession(Guid.NewGuid(),name.Length>160?name[..160]:name,source.Length>500?source[..500]:source,roomRoot,DateTime.UtcNow);await Gate.WaitAsync(ct);try{var index=(await ListAsync(ct)).ToList();index.Add(session);await state.WriteAsync(Key(session.Id),JsonSerializer.Serialize(new ListeningSessionData(session,[])),ct);await state.WriteAsync(Index,JsonSerializer.Serialize(index),ct);}finally{Gate.Release();}return session;
     }
-    public async Task AppendAsync(Guid id,Guid occurrence,Track track,CancellationToken ct=default)
+    public async Task AppendAsync(Guid id,Guid occurrence,Track track,CancellationToken ct=default,DateTime? heardAtUtc=null)
     {
-        await Gate.WaitAsync(ct);try{var data=await ReadAsync(id,ct)??throw new KeyNotFoundException("Session nicht gefunden.");if(data.Entries.Any(e=>e.OccurrenceId==occurrence))return;data.Entries.Add(new(occurrence,track.Id,track.DisplayArtist,track.DisplayTitle,DateTime.UtcNow));data=data with{Session=data.Session with{Count=data.Entries.Count}};await state.WriteAsync(Key(id),JsonSerializer.Serialize(data),ct);var index=(await ListAsync(ct)).Select(s=>s.Id==id?data.Session:s);await state.WriteAsync(Index,JsonSerializer.Serialize(index),ct);}finally{Gate.Release();}
+        await Gate.WaitAsync(ct);try{var data=await ReadAsync(id,ct)??throw new KeyNotFoundException("Session nicht gefunden.");if(data.Entries.Any(e=>e.OccurrenceId==occurrence))return;data.Entries.Add(new(occurrence,track.Id,track.DisplayArtist,track.DisplayTitle,heardAtUtc??DateTime.UtcNow));data=data with{Session=data.Session with{Count=data.Entries.Count}};await state.WriteAsync(Key(id),JsonSerializer.Serialize(data),ct);var index=(await ListAsync(ct)).Select(s=>s.Id==id?data.Session:s);await state.WriteAsync(Index,JsonSerializer.Serialize(index),ct);}finally{Gate.Release();}
     }
     public async Task<long> SavePlaylistAsync(Guid id,long? parent=null,IReadOnlyCollection<long>? allowed=null,CancellationToken ct=default)
     {

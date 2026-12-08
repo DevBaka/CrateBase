@@ -19,3 +19,17 @@
 #shuffleDialog,#listeningHistoryDialog{width:min(780px,95vw);max-height:85dvh;overflow:auto;background:#141d22;color:#dce2e7;border:1px solid #397558;padding:18px;border-radius:6px}#shuffleDialog label{display:flex;gap:6px;align-items:center;margin:12px 0}#shuffleDialog input[type=text],#shuffleDialog input:not([type]){flex:1}#shuffleDialog p,#listeningHistoryDialog p{margin:10px 0;color:#b6c8bd}#historyEntries{max-height:50dvh;overflow:auto}#historyEntries li{padding:5px;border-bottom:1px solid #2e3d34}#historySessions{max-width:100%;margin:10px 0}
 
 #playerFlags{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:4px}#playerFlags button{font-size:11px;min-height:25px;padding:3px 5px}
+
+#liveTransitionWaves{min-width:0;margin:6px 0;padding:8px;background:#0c1419;border:1px solid #284435;border-radius:6px}#liveTransitionWaves svg{display:block;width:100%;height:88px;background:#080d10;touch-action:pan-y}#liveTransitionWaves .toolbar{gap:5px;margin-bottom:5px}#liveMixState{flex:1;font-size:12px}#liveLaneATitle,#liveLaneBTitle{font-size:11px;margin:4px 0}#liveWaveHint{font-size:10px;color:#99b2a7}@media(max-width:650px){#liveTransitionWaves svg{height:66px}}
+
+#roomPanel{overflow-y:auto;overflow-x:hidden}#liveTransitionWaves{flex-shrink:0}
+
+/* Reserve space for both decks instead of cutting B below a fixed player row. */
+#app.has-live-transition{grid-template-rows:minmax(120px,1fr) min(680px,74dvh)}
+#liveTransitionWaves{display:grid;grid-template-columns:minmax(0,1fr);grid-template-rows:auto auto 88px auto 88px auto;gap:3px;overflow:hidden}
+#liveTransitionWaves svg{min-height:0;max-height:88px}#liveTransitionWaves>div{min-width:0}
+@media(max-width:650px){#app.has-live-transition{grid-template-rows:minmax(100px,1fr) min(720px,78dvh)}#liveTransitionWaves{grid-template-rows:auto auto 66px auto 66px auto}}
+
+#playerFlags button.peer-tag{background:#3597eb;border-color:#3597eb;color:#071b2c}#playerFlags button.peer-tag[aria-pressed=true]{background:var(--green);border:2px solid #3597eb;color:#062718}
+
+.custom-tags,.tag-submenu{grid-column:1/-1}.custom-tag-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:4px;margin:6px 0}.tag-submenu{display:flex;flex-wrap:wrap;gap:4px;padding:6px;background:#1a2934;border:1px solid #3597eb;border-radius:4px}

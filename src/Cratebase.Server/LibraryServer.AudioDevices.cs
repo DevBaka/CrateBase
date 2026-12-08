@@ -2,7 +2,7 @@ using System.Security.Cryptography;
 using Cratebase.Core.Models;
 namespace Cratebase.Server;
 public sealed record AudioDevice(string Id,string Name,string Kind,double Volume,bool Online);
-public sealed record AudioDeviceState(AudioDevice[] Devices,string? SelectedId,long? RoomRoot,long Revision,double? DesiredVolume,long VolumeRevision,string? SelfId=null,string? Epoch=null);
+public sealed record AudioDeviceState(AudioDevice[] Devices,string? SelectedId,long? RoomRoot,long Revision,double? DesiredVolume,long VolumeRevision,string? SelfId=null,string? Epoch=null,long? PlaybackTrackId=null,double? PlaybackPositionMs=null,bool PlaybackPlaying=false);
 public sealed record AudioDeviceRegistration(string Id,string Name,string Kind,double Volume);
 public sealed record AudioDeviceSelection(string Id,long Root);
 public sealed record AudioDeviceVolume(string Id,double Volume);
@@ -16,9 +16,10 @@ public sealed partial class LibraryServer
     internal bool AcceptOutputPairingCode(string code){lock(outputGate){if(pairingCode==null||DateTime.UtcNow>pairingExpires||code.Length!=pairingCode.Length)return false;if(!CryptographicOperations.FixedTimeEquals(System.Text.Encoding.UTF8.GetBytes(code.ToUpperInvariant()),System.Text.Encoding.UTF8.GetBytes(pairingCode)))return false;pairingCode=null;return true;}}
     public async Task<AudioDeviceState> ReadAudioDevicesAsync(string? client=null,CancellationToken ct=default)
     {
-        if(playback!=null){var p=await playback.ReadAsync(ct);RegisterOutput(new("desktop",Environment.MachineName+" · Desktop","desktop",p.Volume));}
+        Cratebase.Core.Abstractions.RemotePlaybackState? presented=null;
+        if(playback!=null){presented=await playback.ReadAsync(ct);RegisterOutput(new("desktop",Environment.MachineName+" · Desktop","desktop",presented.Volume));}
         lock(outputGate){if(selectedOutput==null&&Collaboration?.DesktopRoomRoot is {} activeRoot){selectedOutput="desktop";outputRoot=activeRoot;outputRevision++;}var now=DateTime.UtcNow;foreach(var key in outputs.Where(p=>p.Key!="desktop"&&now-p.Value.Seen>TimeSpan.FromMinutes(5)).Select(p=>p.Key).ToArray())outputs.Remove(key);
-            return new(outputs.Values.Select(o=>o.Device with{Online=now-o.Seen<TimeSpan.FromSeconds(15)}).ToArray(),selectedOutput,outputRoot,outputRevision,client!=null&&outputs.TryGetValue(client,out var value)?value.DesiredVolume:null,client!=null&&outputs.TryGetValue(client,out value)?value.VolumeRevision:0,client,outputEpoch);}
+            return new(outputs.Values.Select(o=>o.Device with{Online=now-o.Seen<TimeSpan.FromSeconds(15)}).ToArray(),selectedOutput,outputRoot,outputRevision,client!=null&&outputs.TryGetValue(client,out var value)?value.DesiredVolume:null,client!=null&&outputs.TryGetValue(client,out value)?value.VolumeRevision:0,client,outputEpoch,presented?.TrackId,presented?.PositionMs,presented?.Playing==true);}
     }
     private void RegisterOutput(AudioDeviceRegistration input)
     {

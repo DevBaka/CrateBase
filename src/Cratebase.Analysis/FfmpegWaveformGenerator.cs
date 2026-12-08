@@ -18,6 +18,7 @@ public sealed class FfmpegWaveformGenerator(string executable="ffmpeg", int colu
     private async Task<WaveformData?> GenerateCoreAsync(string path,CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
+        if(!AudioSourceFile.HasData(path))throw new AudioDecodeException(path,"Datei fehlt, ist leer oder nicht zugänglich.");
         var bundled=Path.Combine(AppContext.BaseDirectory,OperatingSystem.IsWindows()?"ffmpeg.exe":"ffmpeg");
         var managed=Path.Combine(Environment.GetEnvironmentVariable("CRATEBASE_DATA_DIR")??Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"Cratebase"),"tools",OperatingSystem.IsWindows()?"ffmpeg.exe":"ffmpeg");
         var program=executable=="ffmpeg"?(File.Exists(bundled)?bundled:File.Exists(managed)?managed:executable):executable;
@@ -37,7 +38,7 @@ public sealed class FfmpegWaveformGenerator(string executable="ffmpeg", int colu
         {
             await Task.WhenAll(waveform,stderr,process.WaitForExitAsync(ct));
             ct.ThrowIfCancellationRequested();
-            if(process.ExitCode!=0) throw new IOException("RGB-Waveform konnte nicht dekodiert werden: "+(await stderr).Trim()[..Math.Min(400,(await stderr).Trim().Length)]);
+            if(process.ExitCode!=0) throw new AudioDecodeException(path,(await stderr).Trim()[..Math.Min(400,(await stderr).Trim().Length)]);
             return await waveform;
         }
         finally
@@ -53,15 +54,17 @@ public sealed class FfmpegWaveformGenerator(string executable="ffmpeg", int colu
         var buffer=new byte[32768];
         var carry=-1;
         var group=0;
+        long samples=0;
         float low=0,highLowPass=0,lowPeak=0,midPeak=0,highPeak=0;
         var lowAlpha=(float)(1-Math.Exp(-2*Math.PI*200/SampleRate));
         var highAlpha=(float)(1-Math.Exp(-2*Math.PI*4000/SampleRate));
         void Sample(short value)
         {
+            samples++;
             var sample=value/32768f;
             low+=lowAlpha*(sample-low); highLowPass+=highAlpha*(sample-highLowPass);
             lowPeak=Math.Max(lowPeak,Math.Abs(low)); midPeak=Math.Max(midPeak,Math.Abs(highLowPass-low)); highPeak=Math.Max(highPeak,Math.Abs(sample-highLowPass));
-            if(++group<256) return;
+            if(++group<(columnCount>=10000?64:256)) return;
             peaks.Add(new(lowPeak,midPeak,highPeak)); group=0; lowPeak=midPeak=highPeak=0;
         }
         int read;
@@ -85,6 +88,6 @@ public sealed class FfmpegWaveformGenerator(string executable="ffmpeg", int colu
             columns[i]=new(l,m,h); maximum=Math.Max(maximum,Math.Max(l,Math.Max(m,h)));
         }
         for(var i=0;i<count;i++) columns[i]=new(columns[i].Low/maximum,columns[i].Mid/maximum,columns[i].High/maximum);
-        return new() { Columns=columns,Origin=WaveformOrigin.GeneratedRgb };
+        return new() { Columns=columns,Origin=WaveformOrigin.GeneratedRgb,DurationMs=(long)Math.Round(samples*1000.0/SampleRate) };
     }
 }

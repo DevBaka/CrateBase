@@ -27,6 +27,15 @@ def main():
         raise RuntimeError('Close the existing Traktor process before starting the isolated lab')
     collection=ensure_collection(lab,lambda:any((p.info['name'] or '').lower()=='traktor pro 4.exe' for p in psutil.process_iter(['name'])))
     print('Collection-Abgleich vor dem Start:',sync_collection(lab,lambda:any((p.info['name'] or '').lower()=='traktor pro 4.exe' for p in psutil.process_iter(['name']))),flush=True)
+    # Refresh the managed tag/genre playlists before Traktor reads its NML.
+    import subprocess
+    apps=lab.parent/'bootstrap'/'apps'
+    candidates=sorted(apps.glob('*/desktop/Cratebase.App.Desktop.exe'),key=lambda p:p.stat().st_mtime,reverse=True)
+    if candidates and (lab.parent/'cratebase.db').exists():
+        try:
+            subprocess.run([str(candidates[0]),'--refresh-traktor-collections',str(lab.parent/'cratebase.db')],check=True,timeout=120)
+            print('Cratebase Tag-/Genre-Playlisten aktualisiert.',flush=True)
+        except (OSError,subprocess.SubprocessError) as error:print('Cratebase-Playlisten konnten nicht aktualisiert werden:',str(error),flush=True)
     from history_library import import_histories
     try:print('History-Bibliothek:',import_histories(lab,lambda:any((p.info['name'] or '').lower()=='traktor pro 4.exe' for p in psutil.process_iter(['name']))),flush=True)
     except Exception as error:print('History-Import übersprungen; Traktor startet mit bisheriger Collection:',str(error),flush=True)
