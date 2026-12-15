@@ -36,6 +36,24 @@ internal static class GitHubUpdateChecks
   var malicious=Path.Combine(directory,"traversal.zip");using(var archive=ZipFile.Open(malicious,ZipArchiveMode.Create)){using var writer=new StreamWriter(archive.CreateEntry("../outside.txt").Open());writer.Write("unsafe");}
   await Refuses(()=>Task.FromResult(GitHubUpdates.Extract(malicious,Path.Combine(directory,"traversal"),build)),"Archive traversal cannot write outside staging");Check(!File.Exists(Path.Combine(directory,"outside.txt")),"Traversal leaves the external target untouched");
   await Refuses(()=>Task.FromResult(GitHubUpdates.Extract(zip,Path.Combine(directory,"mismatch"),"20261216-190000")),"Package version must match the release asset build");
+  var sha=new string('a',40);var node=System.Text.Json.Nodes.JsonNode.Parse(json)!.AsObject();node["prerelease"]=true;node["tag_name"]="main-"+sha;node["target_commitish"]=sha;
+  node["assets"]![0]!["browser_download_url"]="https://github.com/DevBaka/CrateBase/releases/download/main-"+sha+"/Cratebase-Windows-"+build+".zip";
+  var mainJson=node.ToJsonString();var metadataCalls=0;
+  using var mainClient=new HttpClient(new Handler(request=>{metadataCalls++;return new(HttpStatusCode.OK){Content=new StringContent(request.RequestUri!.AbsolutePath.EndsWith("/commits/main")?JsonSerializer.Serialize(new{sha,commit=new{message="New main work"}}):mainJson)};}));
+  var mainUpdater=new GitHubUpdates(mainClient);var main=await mainUpdater.CheckMainAsync(new string('b',40),default);
+  Check(main is {Current:false,Package:{Channel:"main"}}&&main.Package.Commit==sha,"Main detects the exact branch commit and offers its prerelease package");
+  metadataCalls=0;Check((await mainUpdater.CheckMainAsync(sha,default)).Current&&metadataCalls==1,"Matching installed SHA is current without downloading release metadata");
+  using var pendingClient=new HttpClient(new Handler(request=>request.RequestUri!.AbsolutePath.EndsWith("/commits/main")?new(HttpStatusCode.OK){Content=new StringContent(JsonSerializer.Serialize(new{sha,commit=new{message="Building"}}))}:new(HttpStatusCode.NotFound)));
+  Check(await new GitHubUpdates(pendingClient).CheckMainAsync(null,default) is {Current:false,Package:null},"Unbuilt main commits are detected without offering an old or unrelated package");
+  using(var doc=JsonDocument.Parse(mainJson)){Check(GitHubUpdates.Parse(doc.RootElement)==null,"Stable channel excludes automated main prereleases");}
+  node["target_commitish"]=new string('b',40);using(var doc=JsonDocument.Parse(node.ToJsonString()))await Refuses(()=>Task.FromResult(GitHubUpdates.Parse(doc.RootElement,sha)),"Main release must target the exact current commit");
+  await Refuses(()=>Task.FromResult(GitHubUpdates.Extract(zip,Path.Combine(directory,"no-commit"),build,expectedCommit:sha)),"A main download without its expected embedded commit is rejected");
+  var mainZip=Path.Combine(directory,"main.zip");using(var archive=ZipFile.Open(mainZip,ZipArchiveMode.Create)){
+   void Add(string name,string content){using var writer=new StreamWriter(archive.CreateEntry(name).Open());writer.Write(content);}
+   Add("installer.bat","fixture");Add("scripts/install-cratebase.ps1","fixture");Add("payload/manifest.json",JsonSerializer.Serialize(new{build}));Add("payload/desktop/cratebase-build.json",JsonSerializer.Serialize(new{build,commit=sha,dirty=false}));
+  }
+  var mainPackage=GitHubUpdates.Extract(mainZip,Path.Combine(directory,"main-flat"),build,expectedCommit:sha);
+  Check(GitHubUpdates.ReadCommit(Path.Combine(mainPackage,"payload","desktop"))==sha,"Flat installer ZIP retains the verified main commit");
  }
  private static async Task Refuses(Func<Task> action,string message){try{await action();}catch(IOException){Check(true,message);return;}throw new Exception(message);}
  private static void Check(bool success,string message){if(!success)throw new Exception(message);Console.WriteLine("PASS: "+message);}

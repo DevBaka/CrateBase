@@ -66,6 +66,10 @@ internal static class CollabSyncChecks
         var builder=WebApplication.CreateSlimBuilder();builder.Logging.ClearProviders();builder.WebHost.UseUrls($"http://127.0.0.1:{relayPort}");
         await using var relay=builder.Build();new CollabRelayHub(new Dictionary<Guid,string>{{device,deviceKey}}).Map(relay);await relay.StartAsync();
         var relaySettings=new CollabRelaySettings(true,$"http://127.0.0.1:{relayPort}/",device,deviceKey,true,2);await server.ConfigureRelayAsync(relaySettings);
+        await server.Collaboration!.ChangeAsync(s=>{s.InternetEnabled=false;s.DirectSharingPort=Port();});
+        var advertised=await server.PrepareSharingAsync();
+        Check(advertised.Addresses.Contains(CollabRelayAgent.ShareAddress(relaySettings)),"Session offers include the participant's outbound relay route without requiring direct inbound access");
+        await server.StopSharingAsync();
         var relayed=peer with{Id=Guid.NewGuid(),Address=CollabRelayAgent.ShareAddress(relaySettings)};CollabCatalog? tunneled=null;
         for(var i=0;i<50;i++){try{tunneled=await client.CatalogAsync(relayed);break;}catch(HttpRequestException){await Task.Delay(100);}}
         Check(tunneled?.HostId==online.HostId,"Outbound relay tunnels a real authenticated catalog without contacting the owner listener");

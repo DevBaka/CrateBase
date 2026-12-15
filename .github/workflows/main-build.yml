@@ -1,0 +1,62 @@
+name: Main Windows updates
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: main-windows-update
+  cancel-in-progress: true
+jobs:
+  windows:
+    if: github.ref == 'refs/heads/main'
+    runs-on: windows-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: |
+            8.0.x
+            10.0.x
+      - name: Verify update handling
+        shell: pwsh
+        run: |
+          dotnet build tests/Cratebase.IntegrationTests/Cratebase.IntegrationTests.csproj -c Release -o artifacts/main-check
+          if ($LASTEXITCODE -ne 0) { throw 'Build failed' }
+          dotnet artifacts/main-check/Cratebase.IntegrationTests.dll --github-update-checks
+          if ($LASTEXITCODE -ne 0) { throw 'Update checks failed' }
+          powershell.exe -NoProfile -ExecutionPolicy Bypass -File tests/installer-checks.ps1
+          if ($LASTEXITCODE -ne 0) { throw 'Installer checks failed' }
+      - name: Build Windows installer
+        shell: pwsh
+        run: |
+          ./scripts/build-installer.ps1 -DesktopOnly -Channel main -CommitSha $env:GITHUB_SHA
+      - name: Verify published desktop starts
+        shell: pwsh
+        run: |
+          $package = Get-ChildItem dist -Directory | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+          $exe = Join-Path $package.FullName 'payload/desktop/Cratebase.App.Desktop.exe'
+          $result = Join-Path $env:RUNNER_TEMP ('cratebase-startup-' + [guid]::NewGuid().ToString('N') + '.json')
+          $process = Start-Process -FilePath $exe -ArgumentList @('--server-startup-check', ('"' + $result + '"')) -WindowStyle Hidden -PassThru
+          if (-not $process.WaitForExit(60000)) { Stop-Process -Id $process.Id; throw 'Startup check timed out' }
+          if (-not (Test-Path -LiteralPath $result)) { throw 'Startup check did not run' }
+          $check = Get-Content -LiteralPath $result -Raw | ConvertFrom-Json
+          if (-not $check.success -or $check.status -ne 200) { throw 'Published desktop failed its HTTP startup check' }
+      - name: Publish commit package
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = 'main-' + $env:GITHUB_SHA
+          $zip = (Get-ChildItem dist/Cratebase-Windows-*.zip | Sort-Object LastWriteTime -Descending | Select-Object -First 1).FullName
+          if (-not $zip) { throw 'Windows package missing' }
+          gh release view $tag --repo $env:GITHUB_REPOSITORY *> $null
+          if ($LASTEXITCODE -eq 0) { Write-Output 'Commit already published'; exit 0 }
+          gh release create $tag $zip --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA --prerelease --latest=false --title ('Main ' + $env:GITHUB_SHA.Substring(0,8)) --notes ('Windows development build for commit ' + $env:GITHUB_SHA + '. Android is not included.')
+          if ($LASTEXITCODE -ne 0) { throw 'Publishing commit package failed' }

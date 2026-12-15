@@ -92,8 +92,56 @@ Für eine neue Version als Entwickler:
 3. Das gerade gebaute Windows-ZIP aus `dist` unverändert als Release-Datei hochladen.
 4. Release veröffentlichen und als neuestes stabiles Release markieren.
 
-Ein Commit allein bietet noch kein App-Update an. Neue öffentliche Releases
+Im stabilen Kanal bietet ein Commit allein noch kein App-Update an. Neue öffentliche Releases
 benötigen das fertige Paket als Anhang. Der Updater verwendet keinen eingebauten
 privaten GitHub-Token. Ältere Installationen ohne Update-Button müssen einmal
 manuell über das neue Paket aktualisiert werden. Android wird weiterhin über
 den Installer/ADB aktualisiert; die Updateprüfung in der App betrifft Windows.
+
+### Main / Entwicklungsstand
+
+Im Updatefenster lässt sich **Main · Entwicklungsstand** wählen. Dieser Kanal
+vergleicht den neuesten Commit auf `main` mit dem im installierten Paket gespeicherten
+Commit. Auch ein neuer Commit ohne fertiges Paket wird angezeigt; dann bleibt der
+Download deaktiviert. Lokale Builds mit nicht eingecheckten Änderungen behaupten
+nicht, einem unveränderten Main-Commit zu entsprechen.
+
+Der Workflow `.github/workflows/main-build.yml` baut bei jedem Push auf `main`
+ein eigenständiges Windows-Paket, prüft Updater und Installer und legt es als
+Vorabversion `main-<vollständiger Commit-SHA>` ab. Stabile Releases bleiben davon
+getrennt. Es ist kein manuelles Release pro Commit nötig. Das Paket muss exakt
+zu dem erkannten Commit passen; Download-Prüfsumme, Build und eingebetteter Commit
+werden kontrolliert. Diese CI-Pakete enthalten nur Windows, keine neue Android-APK.
+
+Der Workflow muss zuerst mit den Änderungen nach GitHub gepusht werden; GitHub
+Actions und Schreibrechte des Workflow-Tokens für Releases müssen erlaubt sein.
+Der Workflow wurde lokal vorbereitet und seine Build-/Testschritte lokal geprüft;
+der erste tatsächliche GitHub-Lauf steht noch aus. Bestehende Clients brauchen
+einmal ein Paket mit dem neuen Kanalwähler. Der Installationsschritt bleibt manuell.
+
+### Eine erreichbare Domain als zentraler Vermittler
+
+Ein Rechner mit eingehend erreichbarem HTTPS-Port kann den Cratebase-Relay
+betreiben. Teilnehmer-PCs verbinden sich ausgehend zu diesem Relay; sie benötigen
+keine eigene Router-Portfreigabe. Das funktioniert auch für Dateiübernahmen und
+freigegebene Teilnehmerquellen, nicht nur für Steuerbefehle. Es ist ein eigener
+HTTPS-Tunnel und kein TURN-Server.
+
+Auf dem zentralen Rechner `start-collab-relay.bat` starten. Mit
+`start-collab-relay.bat --add-device Name` je Teilnehmer getrennte Gerätezugänge
+anlegen. Standardmäßig lauscht der Relay nur lokal auf Port 8785. Ein HTTPS-Reverse-
+Proxy kann die Domain auf diesen lokalen Dienst führen; nach außen genügt dann
+Port 443. Bei derselben Domain für Web und Relay müssen `/relay/v1/*` und `/share/*`
+zum Relay gehen, die Weboberfläche zur Desktop-Webinstanz. Streaming/Long-Polling
+darf der Proxy nicht puffern oder vorzeitig beenden.
+
+Unter **Collections & Collab → Erweitert → Verbindung & Internet** aktivieren
+Teilnehmer ihre ausgehende Relay-Verbindung und tragen Domain, Geräte-ID und
+Geräteschlüssel ein. Die Freigabeadresse enthält zusätzlich die Gerätezuordnung;
+der Einladungslink begrenzt die zugänglichen Quellen und Rechte. Domain allein
+ersetzt diese Zugänge nicht. Ausgehend erlaubte Verbindungen allein machen den
+zentralen Host ebenfalls noch nicht von außen erreichbar.
+
+Der Host und die jeweils freigebenden PCs müssen laufen. Musik und Dateiübernahmen
+belasten die Verbindung des zentralen Rechners. Es werden durch die App keine
+Router- oder Firewall-Einstellungen automatisch verändert.

@@ -36,6 +36,9 @@ public sealed partial class LibraryServer
             }
             if(!state.DirectSharingEnabled)await Collaboration.ChangeAsync(s=>s.DirectSharingEnabled=true,ct);
             Collaboration.InternetHandler=ServeInternetAsync;var addresses=CollabPairing.LocalAddresses(port);
+            // Participant offers must advertise their outbound tunnel too, not only
+            // LAN/P2P routes which can be unreachable behind the participant's NAT.
+            if(relay!=null&&!string.IsNullOrWhiteSpace(RelayAddress))addresses=new[]{RelayAddress}.Concat(addresses).Distinct().Take(16).ToArray();
             if(state.InternetEnabled){var internet=await Collaboration.GetInternetAsync(ct);addresses=new[]{internet.Address}.Concat(addresses).ToArray();}
             return new(port,addresses);
         }
