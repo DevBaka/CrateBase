@@ -20,7 +20,7 @@ public sealed partial class Collaboration
         public double EarliestMixStart;
         public Task<long?>? AdvisorTask;public CancellationTokenSource? AdvisorCancel;public long AdvisorTrack;public RoomSource? AdvisorSource;
         public string Mode="order";public RoomSource? Source;public ShufflePreferences Preferences=new();public Guid? HistorySessionId;public Guid? LoggedHistoryEntry;
-        public Track? LastAudible;public Guid? LastAudibleEntry;
+        public Track? LastAudible;public Guid? LastAudibleEntry;public readonly List<Track> RecentAudible=[];
         public Guid? LoggedIncomingHistoryEntry;
         public bool SeekSinceIncoming;
         public long Revision=1;public List<CollabRoomEntry> Queue=[];public int Index=-1;public bool Playing;
@@ -30,11 +30,12 @@ public sealed partial class Collaboration
     }
     private const int PendingRoomLimit=200;
     private static int PendingRoomCount(Room room)=>room.Index<0?0:Math.Max(0,room.Queue.Count-room.Index-1);
-    private static void TrimRoomHistory(Room room)
+    private void TrimRoomHistory(long root,Room room)
     {
         // The durable listening history is separate; retain only a small window for Previous.
         var remove=Math.Max(0,(room.Index<0?room.Queue.Count:room.Index)-20);
         if(remove>0){room.Queue.RemoveRange(0,remove);if(room.Index>=0)room.Index-=remove;room.Revision++;}
+        PruneRoomSources(root,room);
     }
     private readonly ConcurrentDictionary<long,Room> rooms=new();private readonly SemaphoreSlim roomGate=new(1,1);
     private async Task HandleRoomAsync(HttpContext context,CollabGrant grant,PlaylistNode[] scope,StreamCache cache,ServerSettings settings)
@@ -90,7 +91,7 @@ public sealed partial class Collaboration
                 var audioAtNow=room.AudioOffsetMs+room.Position(now);
                 var remainder=room.Position(now)-EffectiveDuration();var mix=room.MixActive&&room.MixJob?.IsCompletedSuccessfully==true?room.MixJob.Result.Info:null;room.MixActive=false;room.MixKey=null;room.Markers=null;if(mix?.BeatSyncVerified==true)room.BeatAnchor=new(mix.NextTrackId,mix.GridBMs,mix.BpmB);room.Index++;room.PositionMs=remainder+(mix==null?0:mix.Markers.IncomingMs+(mix.Markers.EndMs-mix.Markers.StartMs)*mix.Tempo);room.Updated=now;room.Revision++;track=await CurrentTrack();room.AudioOffsetMs=audioAtNow-room.Position(now);
             }
-            TrimRoomHistory(room);
+            TrimRoomHistory(grant.RootId,room);
             if(command!=null)
             {
                 if(command.Operation==Guid.Empty)throw new ArgumentException("Operations-ID fehlt.");
@@ -140,7 +141,11 @@ public sealed partial class Collaboration
                             if(room.Index<0)room.Started=now;
                             if(PlaybackIdentity.Same(track,requested))
                             {
-                                if(context.Items["room-source"] is RoomSource sameSource){room.Source?.ShuffleCancel?.Cancel();room.Source=sameSource;}
+                                if(context.Items["room-source"] is RoomSource sameSource){
+                                    room.Source?.ShuffleCancel?.Cancel();room.Source=sameSource;
+                                    for(var i=room.Queue.Count-1;i>room.Index+(audibleMix?1:0);i--)if(room.Queue[i].Automatic)room.Queue.RemoveAt(i);
+                                    if(!audibleMix){room.MixCancel?.Cancel();room.MixJob=null;room.MixKey=null;room.MixActive=false;room.Markers=null;}
+                                }
                                 if(command.PlaybackMode!=null)room.Mode=command.PlaybackMode;room.Playing=true;break;
                             }
                             if(command.ShufflePreferences!=null)room.Preferences=command.ShufflePreferences;if(command.PlaybackMode!=null)room.Mode=command.PlaybackMode;
@@ -159,7 +164,13 @@ public sealed partial class Collaboration
                         case "output":HostRoomRoot=command.OutputDevice=="desktop"?grant.RootId:null;break;
                         case "automix":room.ContinuityEntry=null;if(command.PlaybackMode!=null)room.Mode=command.PlaybackMode;await state.WriteAsync("room-automix-style:"+grant.RootId,command.MixStyle!,ct);room.MixStyle=command.MixStyle!;room.MixActive=false;room.MixKey=null;room.Markers=null;room.MixCancel?.Cancel();room.MixJob=null;break;
                         case "markers":room.ContinuityEntry=null;room.Markers=command.Markers;room.MixActive=false;room.MixKey=null;break;
-                        case "mode":room.Mode=command.PlaybackMode!;if(command.ShufflePreferences!=null)room.Preferences=command.ShufflePreferences;if(room.Source!=null){room.Source.Exhausted=false;room.Source.ShuffleCancel?.Cancel();room.Source.ShuffleTask=null;}break;
+                        case "mode":room.Mode=command.PlaybackMode!;if(command.ShufflePreferences!=null&&room.Preferences!=command.ShufflePreferences){
+                            room.Preferences=command.ShufflePreferences;
+                            // Rebuild only inaudible automatic suggestions; explicit requests remain playable.
+                            var pinned=audibleMix&&room.Index+1<room.Queue.Count?room.Queue[room.Index+1].Id:(Guid?)null;
+                            for(var i=room.Queue.Count-1;i>room.Index;i--)if(room.Queue[i].Automatic&&room.Queue[i].Id!=pinned)room.Queue.RemoveAt(i);
+                            if(!audibleMix){room.MixCancel?.Cancel();room.MixJob=null;room.MixKey=null;room.Markers=null;room.MixActive=false;room.ContinuityEntry=null;}
+                        }if(room.Source!=null){room.Source.Exhausted=false;room.Source.ShuffleCancel?.Cancel();room.Source.ShuffleTask=null;}break;
                         case "pause":room.Playing=false;break;
                         case "resume":if(track!=null)room.Playing=true;break;
                         case "seek":position=command.PositionMs!.Value;room.SeekSinceIncoming=true;break;
@@ -176,11 +187,11 @@ public sealed partial class Collaboration
                     room.Operations[command.Operation]=now;track=await CurrentTrack();
                 }
             }
-            TrimRoomHistory(room);
+            TrimRoomHistory(grant.RootId,room);
             await StartRoomShufflePreparationAsync(room,ct);
             if(room.Playing&&track!=null&&room.Index>=0&&room.Index<room.Queue.Count&&room.LoggedHistoryEntry!=room.Queue[room.Index].Id)
             {
-                room.LastAudible=track;room.LastAudibleEntry=room.Queue[room.Index].Id;
+                room.LastAudible=track;room.LastAudibleEntry=room.Queue[room.Index].Id;RememberAudible(room,track);
                 var history=new Cratebase.Core.Services.ListeningSessionStore(state,playlists,tracks);
                 room.HistorySessionId??=(await history.CreateAsync("Hörraum · "+(current.Collections.FirstOrDefault(c=>c.RootId==grant.RootId)?.Name??grant.Label),room.Source==null?"Manuelle Warteschlange":room.Source.Label,grant.RootId,ct)).Id;
                 await history.AppendAsync(room.HistorySessionId.Value,room.Queue[room.Index].Id,track,ct);room.LoggedHistoryEntry=room.Queue[room.Index].Id;
@@ -189,10 +200,10 @@ public sealed partial class Collaboration
             if(room.Playing&&room.MixActive&&room.MixJob?.IsCompletedSuccessfully==true&&room.HistorySessionId is {} historyId&&room.Position(now)>=room.MixJob.Result.Info.Markers.StartMs&&room.Index+1<room.Queue.Count&&room.LoggedIncomingHistoryEntry!=room.Queue[room.Index+1].Id)
             {
                 var entry=room.Queue[room.Index+1];var incoming=await ListeningTrack(entry.TrackId,grant,scope,ct);var heardAt=room.SeekSinceIncoming?now:now-TimeSpan.FromMilliseconds(Math.Max(0,room.Position(now)-room.MixJob.Result.Info.Markers.StartMs));
-                await new Cratebase.Core.Services.ListeningSessionStore(state,playlists,tracks).AppendAsync(historyId,entry.Id,incoming,ct,heardAt);room.LoggedIncomingHistoryEntry=entry.Id;room.SeekSinceIncoming=false;
+                await new Cratebase.Core.Services.ListeningSessionStore(state,playlists,tracks).AppendAsync(historyId,entry.Id,incoming,ct,heardAt);room.LoggedIncomingHistoryEntry=entry.Id;room.SeekSinceIncoming=false;RememberAudible(room,incoming);
             }
             var needsReview=room.MixJob?.IsCompletedSuccessfully==true&&(room.MixJob.Result.Info.RequiresReview||room.DjSettings.ReviewWarnings&&room.MixJob.Result.Info.Warnings?.Length>0)&&room.ApprovedMixKey!=room.MixJob.Result.Info.Key;
-            var mixStatus=room.MixStyle=="off"?"Automix aus":room.MixError??(room.MixJob?.IsFaulted==true?"Keine Überblendung: "+room.MixJob.Exception!.GetBaseException().Message:room.MixActive?"Überblendung bereit":needsReview?room.DjSettings.RunsAutonomously&&room.Mode=="dj"?"DJ-Automatik: ungeeigneter langer Mix; Alternative oder kurzer Ausweichübergang wird vorbereitet":"Keine automatische Überblendung: Sync/Übergang muss geprüft und freigegeben werden":room.MixJob?.IsCompletedSuccessfully==true?"Analyse zu spät fertig – nächster Start nutzt sie":room.MixJob!=null?"Übergang wird analysiert und vorbereitet":"Nächsten Track einreihen oder automatisch weiter aktivieren");
+            var mixStatus=room.MixStyle=="off"?"Automix aus":room.MixError??(room.MixJob?.IsFaulted==true?"Keine Überblendung: "+room.MixJob.Exception!.GetBaseException().Message:room.MixActive?"Überblendung bereit":needsReview?room.DjSettings.RunsAutonomously&&room.Mode=="dj"?"DJ-Automatik: ungeeigneter langer Mix; Alternative oder kurzer Ausweichübergang wird vorbereitet":"Keine automatische Überblendung: Sync/Übergang muss geprüft und freigegeben werden":room.MixJob?.IsCompletedSuccessfully==true?"Analyse zu spät fertig – nächster Start nutzt sie":room.MixJob!=null?"Übergang wird analysiert und vorbereitet":track==null&&room.Source?.Exhausted==true?"Keine weiteren passenden erreichbaren Tracks in der gewählten Quelle.":"Nächsten Track einreihen oder automatisch weiter aktivieren");
             if(room.DjSettings.UseLocalAi)mixStatus+=" · "+(room.AdvisorTask?.IsFaulted==true?room.AdvisorTask.Exception!.GetBaseException().Message:room.AdvisorTask?.IsCanceled==true?"KI abgebrochen; Metadaten-Auswahl aktiv":room.AdvisorTask?.IsCompletedSuccessfully==true?"KI-Auswahl geprüft":room.AdvisorTask!=null?"KI-Vorauswahl läuft; Musik läuft weiter":"KI für nächsten Track aktiviert");
             if(room.MixSelectionNote!=null)mixStatus+=" · "+room.MixSelectionNote;
             // Source resolution and preparation can take time; publish position and timestamp from the same fresh clock sample.

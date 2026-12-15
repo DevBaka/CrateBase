@@ -7,6 +7,7 @@ if(-not(Test-Path -LiteralPath $ApkPath -PathType Leaf)){throw 'Zuerst Android-A
 New-Item -ItemType Directory -Force (Join-Path $package 'payload\desktop'),(Join-Path $package 'payload\android'),(Join-Path $package 'scripts')|Out-Null
 & dotnet publish (Join-Path $repo 'src\Cratebase.App.Desktop\Cratebase.App.Desktop.csproj') -c Release -r win-x64 --self-contained true -p:DebugSymbols=false -p:DebugType=None -o (Join-Path $package 'payload\desktop')
 if($LASTEXITCODE -ne 0){throw 'Desktop-Publish fehlgeschlagen.'}
+@{build=$build;repository='DevBaka/CrateBase'}|ConvertTo-Json|Set-Content -LiteralPath (Join-Path $package 'payload\desktop\cratebase-build.json') -Encoding UTF8
 Copy-Item -LiteralPath $ApkPath -Destination (Join-Path $package 'payload\android\Cratebase.apk')
 Copy-Item -LiteralPath (Join-Path $repo 'installer.bat') -Destination $package
 foreach($script in @('install-cratebase.ps1','bootstrap-windows.ps1','setup_windows.py')){Copy-Item -LiteralPath (Join-Path $PSScriptRoot $script) -Destination (Join-Path $package 'scripts')}

@@ -3,6 +3,7 @@ public sealed record ElasticKickAlignment(double StartMs,double IncomingMs,doubl
 {
     public double Tempo=>(SourceEndMs-IncomingMs)/(EndMs-StartMs);
     public double SourceAtTarget(double absoluteTarget){var t=absoluteTarget-StartMs;return IncomingMs+Interpolate(Anchors,t);}
+    public static double TargetAtSource(IReadOnlyList<TempoAnchor> points,double source){if(points.Count==0)return source;if(source<=points[0].SourceMs)return points[0].TargetMs+source-points[0].SourceMs;for(var i=1;i<points.Count;i++)if(source<=points[i].SourceMs){var a=points[i-1];var b=points[i];return a.TargetMs+(source-a.SourceMs)/(b.SourceMs-a.SourceMs)*(b.TargetMs-a.TargetMs);}return points[^1].TargetMs+source-points[^1].SourceMs;}
     public static double Interpolate(IReadOnlyList<TempoAnchor> points,double target){if(points.Count==0)return target;if(target<=points[0].TargetMs)return points[0].SourceMs+target-points[0].TargetMs;for(var i=1;i<points.Count;i++)if(target<=points[i].TargetMs){var a=points[i-1];var b=points[i];return a.SourceMs+(target-a.TargetMs)/(b.TargetMs-a.TargetMs)*(b.SourceMs-a.SourceMs);}return points[^1].SourceMs+target-points[^1].TargetMs;}
 
 }

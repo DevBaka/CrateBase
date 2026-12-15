@@ -22,10 +22,21 @@ internal static class VocalHandoffChecks {
   if(Environment.GetEnvironmentVariable("CRATEBASE_TEST_VOCAL_PAIR") is {} manifest){
    using var json=System.Text.Json.JsonDocument.Parse(await File.ReadAllTextAsync(manifest));var a=json.RootElement[0];var b=json.RootElement[1];
    Cratebase.Core.Models.Track Track(System.Text.Json.JsonElement item)=>new(){Id=item.GetProperty("id").GetInt64(),Title=item.GetProperty("title").GetString(),Bpm=item.GetProperty("bpm").GetDouble(),DurationMs=item.GetProperty("durationMs").GetInt32(),RelativePath=item.GetProperty("file").GetString()!};
-   var result=await Cratebase.Server.RoomMixRenderer.Prepare("vocal-handoff-real-pair",dir,a.GetProperty("file").GetString()!,b.GetProperty("file").GetString()!,Track(a),Track(b),"short",new(273000,273000,278000,63000),ffmpeg,default,stemAnalysis:true);
+   var longMix=Environment.GetEnvironmentVariable("CRATEBASE_TEST_VOCAL_LONG")=="1";
+   var result=await Cratebase.Server.RoomMixRenderer.Prepare("vocal-handoff-real-pair",dir,a.GetProperty("file").GetString()!,b.GetProperty("file").GetString()!,Track(a),Track(b),"short",longMix?new(90000,90000,250000,90000):new(273000,273000,278000,63000),ffmpeg,default,stemAnalysis:true);
    if(!result.Info.Note.Contains("Vocal-Stem A")||!AudioSourceFile.HasData(result.File))throw new Exception("The complete renderer did not apply the measured vocal handoff: "+result.Info.Note);
    if(Directory.GetFiles(dir,"*.vocals.wav").Length!=0)throw new Exception("Temporary vocal audio leaked after rendering");
-   Console.WriteLine("PASS: Complete real AAC pair render applies outgoing vocal suppression on the original sample clock and removes temporary stems. Fixture: "+result.File);
+   if(longMix){
+    var decode=new ProcessStartInfo(ffmpeg){UseShellExecute=false,CreateNoWindow=true,RedirectStandardError=true,RedirectStandardOutput=true};
+    foreach(var argument in new[]{"-nostdin","-v","error","-i",result.File,"-ac","1","-ar","44100","-f","f32le","pipe:1"})decode.ArgumentList.Add(argument);
+    using var decoded=Process.Start(decode)!;var decodeErrors=decoded.StandardError.ReadToEndAsync();var block=new byte[65536];long size=0;int read;
+    while((read=await decoded.StandardOutput.BaseStream.ReadAsync(block))>0)size+=read;
+    await decoded.WaitForExitAsync();if(decoded.ExitCode!=0)throw new Exception(await decodeErrors);
+    var expected=(long)Math.Round((result.Info.Markers.EndMs+3000)*44.1);
+    if(size/4!=expected)throw new Exception($"Overlapping model blocks moved the audio handoff: {size/4} frames instead of {expected}");
+    Console.WriteLine($"PASS: Full long render retains exactly {expected} decoded frames across model block joins and the next-track handoff");
+   }
+   Console.WriteLine("PASS: Complete real "+(longMix?"160-second":"five-second")+" pair render applies outgoing vocal suppression on the original sample clock and removes temporary stems. Fixture: "+result.File);
   }
   if(Environment.GetEnvironmentVariable("CRATEBASE_TEST_VOCAL_MODEL")=="1"){
    var modelOutput=Path.Combine(dir,"model-vocals.wav");await new StemVocalProbe(home,ffmpeg).RenderVocalsAsync(original,1000,7000,modelOutput,default);

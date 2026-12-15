@@ -85,6 +85,8 @@ public sealed partial class WorkspaceWindow
         var keyActions=Row();keyActions.Children.Add(Button("Anzeigen / Verbergen",()=>{key.PasswordChar=key.PasswordChar=='\0'?'●':'\0';return Task.CompletedTask;}));
         keyActions.Children.Add(Button("Kopieren",async ()=>{if(Clipboard!=null)await Clipboard.SetTextAsync(key.Text??"");}));
         keyActions.Children.Add(Button("Neuer Schlüssel",()=>{key.Text=new ServerSettings().AccessKey;return Task.CompletedTask;}));panel.Children.Add(keyActions);
+        var defaultDjFolder=new TextBox{Text=_serverSettings.DefaultDjFolder,PlaceholderText="Standard-Musikordner für DJ-Radio"};panel.Children.Add(Label("DJ-RADIO · STANDARD-MUSIKORDNER"));panel.Children.Add(defaultDjFolder);
+        panel.Children.Add(new TextBlock{Text="Ohne ausdrücklich gewählte Quelle nutzt die DJ-Automatik diesen indexierten Ordner und bevorzugt bisher ungehörte Titel. Gewählte Ordner und Playlisten bleiben erhalten.",TextWrapping=TextWrapping.Wrap});
         var ffmpeg=new TextBox{Text=_serverSettings.FfmpegPath};panel.Children.Add(Label("FFMPEG MIT LIBMP3LAME (PFAD ODER FFMPEG)"));panel.Children.Add(ffmpeg);
         var cache=new NumericUpDown{Minimum=64,Maximum=65536,Value=_serverSettings.CacheMegabytes};panel.Children.Add(Label("STREAMING-CACHE IN MB · 96 / 160 / 256 / 320 KBIT/S"));panel.Children.Add(cache);
         var pfx=new TextBox{Text=_serverSettings.CertificatePath,PlaceholderText="Optional: vollständiger Pfad zur PFX-Datei"};panel.Children.Add(pfx);
@@ -104,7 +106,7 @@ public sealed partial class WorkspaceWindow
             try
             {
                 await _server.StopAsync();
-                var next=new ServerSettings{AllowListeningDownloads=linkDownloads.IsChecked==true,ListeningDownloadFolder=downloadFolder.Text??"",AllowHostRoomPlayback=hostPlayback.IsChecked==true,Enabled=auto.IsChecked==true,AllowLan=lan.IsChecked==true,Port=(int)(port.Value??5874),AccessKey=key.Text??"",FfmpegPath=ffmpeg.Text??"ffmpeg",CacheMegabytes=(int)(cache.Value??2048),CertificatePath=pfx.Text??"",CertificatePassword=password.Text??"",WebEnabled=web.IsChecked==true,WebAllowHttp=allowWebHttp.IsChecked==true,WebPublicAddress=publicUrl.Text?.Trim()??"",WebBehindLocalHttpsProxy=proxy.IsChecked==true};
+                var next=new ServerSettings{DefaultDjFolder=defaultDjFolder.Text?.Trim()??"",AllowListeningDownloads=linkDownloads.IsChecked==true,ListeningDownloadFolder=downloadFolder.Text??"",AllowHostRoomPlayback=hostPlayback.IsChecked==true,Enabled=auto.IsChecked==true,AllowLan=lan.IsChecked==true,Port=(int)(port.Value??5874),AccessKey=key.Text??"",FfmpegPath=ffmpeg.Text??"ffmpeg",CacheMegabytes=(int)(cache.Value??2048),CertificatePath=pfx.Text??"",CertificatePassword=password.Text??"",WebEnabled=web.IsChecked==true,WebAllowHttp=allowWebHttp.IsChecked==true,WebPublicAddress=publicUrl.Text?.Trim()??"",WebBehindLocalHttpsProxy=proxy.IsChecked==true};
                 await _server.StartAsync(next);_serverStartupError=null;_serverSettings=next;await _state.WriteAsync("mobile-server-v1",JsonSerializer.Serialize(next));status.Text=_server.Address;
             }
             catch(Exception ex){status.Text="Start fehlgeschlagen: "+ex.Message;}

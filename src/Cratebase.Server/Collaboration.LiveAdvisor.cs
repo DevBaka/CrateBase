@@ -9,7 +9,9 @@ public sealed partial class Collaboration
         if(!room.DjSettings.UseLocalAi||candidates.Count==0||room.Source==null)return;
         if(room.AdvisorTrack==current.Id&&ReferenceEquals(room.AdvisorSource,room.Source)&&room.AdvisorTask!=null)return;
         room.AdvisorCancel?.Cancel();room.AdvisorCancel?.Dispose();room.AdvisorCancel=new(TimeSpan.FromMinutes(3));
-        var ct=room.AdvisorCancel.Token;var config=room.DjSettings;var pool=candidates.Take(80).ToArray();
+        var ct=room.AdvisorCancel.Token;var config=room.DjSettings;
+        var priority=candidates.Min(t=>RadioSelectionPolicy.GenrePriority(current,t));
+        var pool=candidates.Where(t=>RadioSelectionPolicy.GenrePriority(current,t)==priority).Take(80).ToArray();
         room.AdvisorTrack=current.Id;room.AdvisorSource=room.Source;
         room.AdvisorTask=Task.Run(async()=>
         {
@@ -32,7 +34,9 @@ public sealed partial class Collaboration
         var from=RoomGrant(await ReadAsync(ct),room.Source!.Grant);if(from==null)return;
         try
         {
-            var b=await SharedTrack(id,from,await AccessScopeAsync(from,ct),ct);if(!double.IsFinite(DjCost(a,b)))return;
+            var b=await SharedTrack(id,from,await AccessScopeAsync(from,ct),ct);if(!double.IsFinite(DjCost(a,b))||RecentlyAudible(room,b,room.Source))return;
+            var intended=await tracks.GetByIdAsync(room.Queue[room.Index+1].TrackId,ct);
+            if(intended!=null&&RadioSelectionPolicy.GenrePriority(a,b)>RadioSelectionPolicy.GenrePriority(a,intended))return;
             await PrepareWebRoomTrackAsync(from,target,id,ct);
             room.Queue[room.Index+1]=new(Guid.NewGuid(),b.Id,"Lokale KI",b.DisplayTitle,b.DisplayArtist,Automatic:true);room.Source.Played.Add(id);room.Revision++;room.MixKey=null;
         }catch(Exception ex) when(ex is KeyNotFoundException or UnauthorizedAccessException or IOException){/* A stale/unreachable suggestion cannot interrupt the program. */}

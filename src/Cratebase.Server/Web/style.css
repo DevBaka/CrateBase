@@ -33,3 +33,24 @@
 #playerFlags button.peer-tag{background:#3597eb;border-color:#3597eb;color:#071b2c}#playerFlags button.peer-tag[aria-pressed=true]{background:var(--green);border:2px solid #3597eb;color:#062718}
 
 .custom-tags,.tag-submenu{grid-column:1/-1}.custom-tag-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:4px;margin:6px 0}.tag-submenu{display:flex;flex-wrap:wrap;gap:4px;padding:6px;background:#1a2934;border:1px solid #3597eb;border-radius:4px}
+
+/* Compact library: playback controls never dictate the song list's height. */
+#app,#app.has-live-transition{grid-template-rows:minmax(0,1fr) min(var(--player-height,180px),48dvh)}
+#app .library{overflow:hidden;min-height:0}#app .library>.scroll{flex:1 1 0;min-height:60px;overscroll-behavior:contain}
+.library>.toolbar{flex-shrink:0}.library>.toolbar h1{flex:1;margin:0;min-width:80px}
+#searchForm{flex:1 1 100%;width:100%;margin:0;min-width:0}#search{flex:1;width:auto;min-width:60px}#searchScope{max-width:180px}
+#app>#roomPanel{grid-column:1/-1;min-width:0;min-height:0;padding:8px 12px;gap:6px;overflow:auto;display:flex;flex-direction:column}
+#roomPanel>h2{display:none}#nowPlaying{font-weight:600;flex-shrink:0}#roomPanel>#playerTimeline{flex-shrink:0}#roomPanel .waveSeek{height:44px}
+#roomPanel>#playbackHint{display:none}#roomMixStatus{font-size:11px;max-height:30px;overflow:auto;flex-shrink:0}
+.playerLayoutBar{display:flex;align-items:center;gap:12px;flex-shrink:0}.playerLayoutBar label{display:flex;align-items:center;gap:6px;margin-left:auto;color:#98a7b4}.playerLayoutBar input{width:100px;min-height:18px;padding:0}
+.compactSection{flex-shrink:0;margin:0;border:1px solid var(--line);border-radius:4px;padding:0 8px}.compactSection>summary{cursor:pointer;padding:5px 0;color:#a8becb}.compactSection[open]{padding-bottom:8px}.roomAdvanced{display:flex;flex-wrap:wrap;gap:8px;align-items:center}.roomAdvanced .roomExtras{width:100%}
+#roomPanel #playerPanel{position:static;display:block;padding:8px 0;border:0;overflow:visible;background:none}#roomPanel .roomFooter{margin:0}#roomPanel #queuePanel[open]{position:static}#roomPanel #liveTransitionWaves{margin:0}
+#app.playerCollapsed{grid-template-rows:minmax(0,1fr) 74px}#app.playerCollapsed #roomPanel>:not(.playerLayoutBar):not(#nowPlaying):not(audio){display:none!important}
+#app.sourcesCollapsed{grid-template-columns:0 minmax(0,1fr)}#app.sourcesCollapsed>aside{display:none}
+#app .library>details{flex-shrink:0}.library .filterbar{flex-shrink:0}#app #childNodes:empty{display:none}
+@media(max-width:850px){#app{grid-template-columns:190px minmax(0,1fr)}#app>#roomPanel{padding:7px}.library{padding:8px}td:last-child{min-width:240px}#searchScope{max-width:125px}}
+@media(max-width:640px){#app,#app.has-live-transition{grid-template-columns:0 minmax(0,1fr);grid-template-rows:minmax(0,1fr) min(var(--player-height,180px),40dvh)}#app>aside{display:none}#app:not(.sourcesCollapsed)>aside{display:flex;position:absolute;top:76px;bottom:40dvh;left:0;width:min(280px,86vw);z-index:20;border:1px solid var(--line)}.library .filterbar{max-height:72px;overflow:auto}#app.playerCollapsed{grid-template-rows:minmax(0,1fr) 74px}.playerLayoutBar label{font-size:10px}#searchScope{max-width:100px}}
+
+.closeSources{display:none}@media(max-width:640px){.closeSources{display:block}#app:not(.sourcesCollapsed)>aside{bottom:0}#app .library>.scroll{min-height:60px}}
+
+#app.noListeningRoom{grid-template-rows:minmax(0,1fr)}

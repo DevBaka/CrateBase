@@ -115,7 +115,7 @@ public sealed partial class Collaboration
             {
                 var offset=room.Mode=="shuffle"?Random.Shared.Next(total):origin.Offset++;if(offset>=total){origin.Exhausted=true;return null;}
                 var candidate=(await Page(offset)).Tracks.FirstOrDefault();if(candidate==null||!origin.Played.Add(candidate.Id))continue;
-                var comparable=candidate.ToLocal();comparable.Id=0;if(PlaybackIdentity.Same(previous,comparable)||!room.Preferences.Matches(comparable))continue;
+                var comparable=candidate.ToLocal();comparable.Id=0;if(PlaybackIdentity.Same(previous,comparable)||!room.Preferences.Matches(comparable)||RecentlyAudible(room,comparable,origin))continue;
                 return await tracks.GetByIdAsync(await PrepareSessionRoomTrackAsync(target.RootId,source,candidate.Id,ct),ct);
             }
         }

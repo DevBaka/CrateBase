@@ -58,7 +58,8 @@ public sealed partial class CollaborationWindow : Window
     private HttpResponseMessage? streaming;
     private Control? peerEdits,importActions;
     private readonly ListBox pendingList=new();
-    private readonly TabControl workspaceTabs=new();
+    private readonly TabControl workspaceTabs=new(){Name="CollabNavigation",TabStripPlacement=Dock.Left};
+    private Window? communityWindow;
     private readonly Func<string> webAddress;
     private readonly Func<bool> webAllowHttp;
     private readonly TextBox incomingInvitation=new(){PlaceholderText="Einladungslink vom Freund einfügen",Width=520};
@@ -74,7 +75,7 @@ public sealed partial class CollaborationWindow : Window
             await client.RoomCommandAsync(peer,new("output",room.Revision,Guid.NewGuid(),OutputDevice:"desktop"),Token);
             status.Text="Hörraum läuft über den Hauptplayer. Tracks über das Kontextmenü der Library einreihen.";
         }
-        else await JoinRoom();workspaceTabs.SelectedIndex=5;
+        else await JoinRoom();workspaceTabs.SelectedIndex=2;
     }
 
     private bool offline;
@@ -94,8 +95,9 @@ public sealed partial class CollaborationWindow : Window
         this.prepareSharing=prepareSharing;this.stopSharing=stopSharing;
         client=new(store,tracks,roots,playlists);Title="Collections & Collab";Width=1230;Height=850;MinWidth=850;MinHeight=560;
         WindowStartupLocation=WindowStartupLocation.CenterOwner;
-        var layout=new Grid{RowDefinitions=new("*,Auto,Auto"),Margin=new Thickness(12),RowSpacing=8};
-        var tabs=workspaceTabs;layout.Children.Add(tabs);
+        var layout=new Grid{RowDefinitions=new("Auto,*,Auto,Auto"),Margin=new Thickness(12),RowSpacing=8};
+        var heading=Line(new TextBlock{Text="Freigaben & Zusammenarbeit",FontSize=20,FontWeight=FontWeight.SemiBold},Do("Community · Reviews & Feed",()=>{ShowReviews();return Task.CompletedTask;}));layout.Children.Add(heading);
+        var tabs=workspaceTabs;Grid.SetRow(tabs,1);layout.Children.Add(tabs);
         table=new DataGrid{ItemsSource=rows,AutoGenerateColumns=false,IsReadOnly=true,SelectionMode=DataGridSelectionMode.Extended,CanUserResizeColumns=true};
         foreach(var c in new[]{("Artist","Artist",170d),("Titel","Title",280d),("Genre","Genre",130d),("Subgenre","SubGenre",130d),("BPM","Bpm",65d),("Key","MusicalKey",65d),("Format","Format",65d),("Bitrate","BitrateKbps",70d)})
             table.Columns.Add(new DataGridTextColumn{Header=c.Item1,Binding=new Binding(c.Item2),Width=new DataGridLength(c.Item3)});
@@ -110,22 +112,24 @@ public sealed partial class CollaborationWindow : Window
         table.Columns.Add(new DataGridTextColumn{Header="Bewertung",Binding=new Binding("Rating"),Width=new DataGridLength(80)});
         table.Columns.Add(new DataGridTextColumn{Header="Kommentar",Binding=new Binding("Comment"),Width=new DataGridLength(220)});
         table.Columns.Add(new DataGridTextColumn{Header="Dateistatus",Binding=new Binding("Availability"),Width=new DataGridLength(190)});
-        tabs.Items.Add(new TabItem{Header="Meine Collections & Einladungen",Content=BuildLocal()});
-        tabs.Items.Add(new TabItem{Header="Freunde · Browser & Streams",Content=BuildPeers()});
-        tabs.Items.Add(new TabItem{Header="Offline-Änderungen",Content=BuildPending()});
-        tabs.Items.Add(new TabItem{Header="Verbindung",Content=BuildRelay()});
-        tabs.Items.Add(new TabItem{Header="Änderungsprotokoll",Content=audit});
-        tabs.Items.Add(new TabItem{Header="Gemeinsam hören",Content=BuildRoom()});
-        tabs.Items.Add(new TabItem{Header="Reviews & Feed",Content=BuildReviews()});
-        var stop=new Button{Content="Auftrag abbrechen"};stop.Click+=(_,_)=>job?.Cancel();Grid.SetRow(stop,1);layout.Children.Add(stop);
-        Grid.SetRow(status,2);layout.Children.Add(status);Content=layout;
+        tabs.Items.Add(new TabItem{Header="Teilen & Einladungen",FontSize=14,Content=BuildLocal()});
+        tabs.Items.Add(new TabItem{Header="Freunde & Musik",FontSize=14,Content=BuildPeers()});
+        tabs.Items.Add(new TabItem{Header="Gemeinsam hören",FontSize=14,Content=BuildRoom()});
+        var advancedPages=Stack();advancedPages.Children.Add(new TextBlock{Text="Nur bei Bedarf: Verbindungen konfigurieren, ausstehende Änderungen prüfen oder das Protokoll öffnen.",TextWrapping=TextWrapping.Wrap});
+        advancedPages.Children.Add(new Expander{Header="Verbindung & Internet",Content=new Border{Child=BuildRelay(),Height=560},HorizontalAlignment=HorizontalAlignment.Stretch});
+        advancedPages.Children.Add(new Expander{Header="Offline-Änderungen & Konflikte",Content=new Border{Child=BuildPending(),Height=380},HorizontalAlignment=HorizontalAlignment.Stretch});
+        advancedPages.Children.Add(new Expander{Header="Änderungsprotokoll",Content=new Border{Child=audit,Height=260},HorizontalAlignment=HorizontalAlignment.Stretch});
+        tabs.Items.Add(new TabItem{Header="Erweitert",FontSize=14,Content=new ScrollViewer{Content=advancedPages}});
+
+        var stop=new Button{Content="Auftrag abbrechen"};stop.Click+=(_,_)=>job?.Cancel();Grid.SetRow(stop,2);layout.Children.Add(stop);
+        Grid.SetRow(status,3);layout.Children.Add(status);Content=layout;
         connections.ItemTemplate=new FuncDataTemplate<CollabConnection>((p,_)=>new TextBlock{Text=p?.Name});
         grants.ItemTemplate=new FuncDataTemplate<CollabGrant>((g,_)=>new TextBlock{Text=g==null?"":$"{g.Label} · {GrantScopeName(g)} · {(g.Rights.Stream?"Streamen · ":"")}{(g.Rights.Download?"Kopieren · ":"")}bis {g.ExpiresUtc.ToLocalTime():d}"});
         connections.SelectionChanged+=async(_,_)=>{if(!suppress&&job==null&&connections.SelectedItem is CollabConnection selected){StopAudio();ResetPersonalView();peer=selected;catalog=null;nodeId=null;rows.Clear();tree.ItemsSource=null;if(peerEdits!=null)peerEdits.IsEnabled=false;if(importActions!=null)importActions.IsEnabled=false;await Run(RefreshPeer);}};
         table.SelectionChanged+=async(_,_)=>{if(!suppress&&job==null&&table.SelectedItem is CollabTrack selected)await Run(()=>SelectReview(selected));};
-        timer.Tick+=async(_,_)=>{if(peer!=null&&job==null)await Run(async()=>{await RefreshPeer();if(!offline&&workspaceTabs.SelectedItem is TabItem tab&&tab.Header?.ToString()=="Reviews & Feed")await RefreshFeed();});};
+        timer.Tick+=async(_,_)=>{if(peer!=null&&job==null)await Run(async()=>{await RefreshPeer();if(!offline&&communityWindow?.IsVisible==true)await RefreshFeed();});};
         Opened+=async(_,_)=>{await Run(Reload);timer.Start();if(pendingAutoListen)await Run(AcceptAndListen);};
-        Closing+=(_,_)=>{timer.Stop();LeaveRoom();lifetime.Cancel();job?.Cancel();StopAudio();client.Dispose();};
+        Closing+=(_,_)=>{lifetime.Cancel();communityWindow?.Close();timer.Stop();LeaveRoom();job?.Cancel();StopAudio();client.Dispose();};
     }
     private void StopAudio(){streaming?.Dispose();streaming=null;audio?.Stop();audio?.Dispose();audio=null;}
     private static StackPanel Stack()=>new(){Spacing=9,Margin=new Thickness(12)};
@@ -159,7 +163,7 @@ public sealed partial class CollaborationWindow : Window
         var label=new TextBox{PlaceholderText="Für wen? (optional)",Width=230};var days=new NumericUpDown{Minimum=1,Maximum=365,Value=90,Width=80};
         panel.Children.Add(label);
         var advanced=Stack();advanced.Children.Add(address);advanced.Children.Add(Line(new TextBlock{Text="Einladung gültig für Tage"},days));
-        advanced.Children.Add(new TextBlock{Text="Standard: verschlüsselte Direktverbindung über LAN/VPN. Ein öffentlicher Relay ist optional. Internetverbindungen zwischen getrennten Netzen brauchen VPN oder eine separat eingerichtete erreichbare Adresse.",TextWrapping=TextWrapping.Wrap});
+        advanced.Children.Add(new TextBlock{Text="Die App sucht verschlüsselte Verbindungen im LAN und über Internet-P2P. Strenge Router oder Firewalls können einen TURN-Ausweichweg oder VPN erfordern. Details findest du unter Erweitert → Verbindung & Internet.",TextWrapping=TextWrapping.Wrap});
         panel.Children.Add(new Expander{Header="Erweiterte Verbindungseinstellungen (optional)",Content=advanced,IsExpanded=false});
         var queueLinks=new CheckBox{Content="Link-Downloads auf Host erlauben",IsChecked=true};var libraryTags=new CheckBox{Content="Änderungen an Tags in Hauptbibliothek erlauben"};var stream=new CheckBox{Content="Streamen",IsChecked=true,IsEnabled=false};var download=new CheckBox{Content="Gemeinsame Dateien kopieren",IsChecked=true,IsEnabled=false};var edit=new CheckBox{Content="Gemeinsame Playlisten bearbeiten",IsChecked=true};var together=new CheckBox{Content="Gemeinsam hören / Raum steuern",IsChecked=true};
         panel.Children.Add(Line(stream,download,edit,together,libraryTags,queueLinks));

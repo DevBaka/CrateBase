@@ -7,6 +7,17 @@ public sealed partial class Collaboration
 {
     // Temporary listening capabilities, never collection membership or download permission.
     private readonly ConcurrentDictionary<(long Room,long Track),Guid> roomSources=new();
+    private readonly ConcurrentDictionary<(long Room,long Track),DateTime> pendingRoomSources=new();
+    // Called with the room gate held. Retain the current/queued/Previous
+    // window plus a short grace period for authorized in-flight commands.
+    private void PruneRoomSources(long root,Room room){
+        var retained=room.Queue.Select(e=>e.TrackId).ToHashSet();var now=DateTime.UtcNow;
+        foreach(var id in retained)pendingRoomSources.TryRemove((root,id),out _);
+        foreach(var entry in roomSources.Where(p=>p.Key.Room==root&&!retained.Contains(p.Key.Track))){
+            if(pendingRoomSources.TryGetValue(entry.Key,out var expires)&&expires>now)continue;
+            roomSources.TryRemove(entry.Key,out _);pendingRoomSources.TryRemove(entry.Key,out _);
+        }
+    }
     internal async Task<long> PrepareWebRoomTrackAsync(CollabGrant sourceGrant,CollabGrant roomGrant,long trackId,CancellationToken ct)
     {
         var state=await ReadAsync(ct);
@@ -19,8 +30,8 @@ public sealed partial class Collaboration
         var group=state.Collections.FirstOrDefault(c=>c.RootId==to.RootId&&c.Shared);
         if(group!=null&&state.GroupOwners.TryGetValue(group.Id,out var owner)&&owner!=state.HostId)
             throw new ArgumentException("Diesen Track bitte am Besitzer des gemeinsamen Hörraums starten.");
-        if(roomSources.Count>=2048&&!roomSources.ContainsKey((to.RootId,trackId)))throw new ArgumentException("Zu viele temporäre Hörraum-Tracks. Server neu starten.");
-        roomSources[(to.RootId,trackId)]=from.Id;
+        if(roomSources.Count>=2048&&!roomSources.ContainsKey((to.RootId,trackId)))throw new ArgumentException("Zu viele gleichzeitig vorgemerkte Hörraum-Tracks. Offene Anfragen oder Warteschlangen reduzieren.");
+        pendingRoomSources[(to.RootId,trackId)]=DateTime.UtcNow.AddMinutes(5);roomSources[(to.RootId,trackId)]=from.Id;
         return trackId;
     }
     private async Task<Track> ListeningTrack(long id,CollabGrant grant,PlaylistNode[] scope,CancellationToken ct)

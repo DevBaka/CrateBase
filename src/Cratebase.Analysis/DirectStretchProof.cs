@@ -2,6 +2,11 @@ using System.Diagnostics;
 namespace Cratebase.Analysis;
 /// <summary>Deterministic same-source audio timing; no neural source-separation timing is used.</summary>
 public static class DirectStretchProof{
+ public static async Task<StemEnergyWindow> ReadAudioRhythmAsync(string ffmpeg,string source,double from,double to,CancellationToken ct){
+  if(!double.IsFinite(from)||!double.IsFinite(to)||from<0||to<=from)throw new ArgumentException("Ungültiger Audioausschnitt.");
+  var audio=await Decode(ffmpeg,source,from,to-from,ct);
+  return audio with{StartMs=from,DrumStartMs=audio.DrumStartMs+from};
+ }
  public static async Task<RenderedBeatCheck> CheckAsync(string ffmpeg,string source,string rendered,double entry,double length,double tempo,IReadOnlyList<TempoAnchor> anchors,double bpm,CancellationToken ct,IReadOnlyList<double>? kickTargets=null){
   var sourceLength=Math.Max(length*tempo,anchors.LastOrDefault()?.SourceMs??0)+100;
   var before=await Decode(ffmpeg,source,entry,sourceLength,ct);var after=await Decode(ffmpeg,rendered,0,length,ct);

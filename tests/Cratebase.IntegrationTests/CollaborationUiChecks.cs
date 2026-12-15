@@ -56,15 +56,16 @@ internal static class CollaborationUiChecks
         {shareImage.Render(window);shareImage.Save(Path.Combine(directory,"sharing.png"),new Avalonia.Media.Imaging.PngBitmapEncoderOptions());}
         Console.WriteLine("PASS: Sharing offers collections and physical folders separately without automatically sharing the entire library");
         Console.WriteLine("PASS: Invitation UI automatically starts sharing and generates an encrypted code without a domain or manual server settings");
-        var tabs=window.GetLogicalDescendants().OfType<TabControl>().Distinct().Single();tabs.SelectedIndex=1;Dispatcher.UIThread.RunJobs();window.UpdateLayout();
+        var tabs=window.GetLogicalDescendants().OfType<TabControl>().Distinct().Single();
+        if(tabs.Items.Cast<TabItem>().Any(t=>t.Header?.ToString()=="Reviews & Feed")||tabs.Items.Count!=4)throw new Exception("Settings must have four focused sections with Community outside navigation.");tabs.SelectedIndex=1;Dispatcher.UIThread.RunJobs();window.UpdateLayout();
         var table=window.GetLogicalDescendants().OfType<DataGrid>().Distinct().Single();
         var peers=window.GetLogicalDescendants().OfType<ComboBox>().Distinct().Single(c=>c.ItemsSource is IEnumerable<CollabConnection>);peers.SelectedItem=peers.ItemsSource!.Cast<CollabConnection>().Single();
         try{Pump(()=>table.ItemsSource!.Cast<CollabTrack>().Any()&&table.IsEnabled);}catch{Console.WriteLine(string.Join("\n",window.GetLogicalDescendants().OfType<TextBlock>().Select(t=>t.Text).Where(t=>!string.IsNullOrWhiteSpace(t))));throw;}
         var view=window.GetLogicalDescendants().OfType<ComboBox>().Distinct().Single(c=>c.Name=="CollabTagView");view.SelectedIndex=1;Pump(()=>table.ItemsSource!.Cast<CollabTrack>().Single().Rating==3);
         if(table.ItemsSource!.Cast<CollabTrack>().Single().Club)throw new Exception("Explicit private false tag lost");
         table.SelectedItem=table.ItemsSource.Cast<CollabTrack>().Single();Click("Track bewerten / Autoren laden");
-        Pump(()=>window.GetLogicalDescendants().OfType<TextBox>().Any(t=>t.Name=="CollabPersonalReview"&&t.Text=="Private draft"));
-        window.GetLogicalDescendants().OfType<TextBox>().Distinct().Single(t=>t.Name=="CollabPersonalReview").Text="Updated privately";Click("Privat speichern");
+        Pump(()=>window.OwnedWindows.SelectMany(w=>w.GetLogicalDescendants()).OfType<TextBox>().Any(t=>t.Name=="CollabPersonalReview"&&t.Text=="Private draft"));
+        window.OwnedWindows.SelectMany(w=>w.GetLogicalDescendants()).OfType<TextBox>().Distinct().Single(t=>t.Name=="CollabPersonalReview").Text="Updated privately";Click("Privat speichern");
         Pump(()=>store.ReadAsync().GetAwaiter().GetResult().PersonalTags[Collaboration.TrackIdentity(host,88)].Review=="Updated privately");
         tabs.SelectedIndex=1;Dispatcher.UIThread.RunJobs();view.SelectedItem=view.ItemsSource!.Cast<object>().Single(v=>v.ToString()=="Bob");Pump(()=>table.ItemsSource!.Cast<CollabTrack>().Single().Rating==5);
         Console.WriteLine("PASS: Offline UI switches owner/private/participant tag sources and saves private reviews without publishing");
@@ -73,15 +74,15 @@ internal static class CollaborationUiChecks
         if(!new[]{"BPM","Key","Format","Club","Extended","Intro","Trash"}.All(h=>table.Columns.Any(c=>c.Header?.ToString()==h)))throw new Exception("Remote metadata columns missing");
         using(var bitmap=new Avalonia.Media.Imaging.RenderTargetBitmap(new PixelSize((int)window.Bounds.Width,(int)window.Bounds.Height),new Vector(96,96)))
         {bitmap.Render(window);bitmap.Save(Path.Combine(directory,"collaboration.png"),new Avalonia.Media.Imaging.PngBitmapEncoderOptions());}
-        foreach(var name in new[]{"Gemeinsam hören","Reviews & Feed"})
+        foreach(var name in new[]{"Gemeinsam hören"})
         {
             tabs.SelectedItem=tabs.Items.Cast<TabItem>().Single(t=>t.Header?.ToString()==name);Dispatcher.UIThread.RunJobs();window.UpdateLayout();
             using var image=new Avalonia.Media.Imaging.RenderTargetBitmap(new PixelSize((int)window.Bounds.Width,(int)window.Bounds.Height),new Vector(96,96));image.Render(window);image.Save(Path.Combine(directory,name=="Gemeinsam hören"?"room.png":"reviews.png"),new Avalonia.Media.Imaging.PngBitmapEncoderOptions());
         }
-        if(!window.GetLogicalDescendants().OfType<Button>().Any(b=>b.Content?.ToString()=="Review & Bewertung veröffentlichen"))throw new Exception("Review publishing control missing");
+        if(!window.OwnedWindows.SelectMany(w=>w.GetLogicalDescendants()).OfType<Button>().Any(b=>b.Content?.ToString()=="Review & Bewertung veröffentlichen"))throw new Exception("Review publishing control missing");
         Console.WriteLine("PASS: Shared listening and personal-review/feed workspaces render with independent controls");
         window.Close();Console.WriteLine("PASS: Friend browser renders metadata, transport and scoped editing controls; screenshot: "+Path.Combine(directory,"collaboration.png"));
-        void Click(string text)=>window.GetLogicalDescendants().OfType<Button>().Distinct().Single(b=>b.Content?.ToString()==text).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        void Click(string text)=>window.GetLogicalDescendants().Concat(window.OwnedWindows.SelectMany(w=>w.GetLogicalDescendants())).OfType<Button>().Distinct().Single(b=>b.Content?.ToString()==text).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
     }
     private static void Pump(Func<bool> condition)
     {

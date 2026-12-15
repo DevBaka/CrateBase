@@ -5,9 +5,9 @@ using Cratebase.Server;
 
 internal static class RealRadioSequenceChecks
 {
-    public static async Task RunAsync(HttpClient client,Collaboration collaboration,TrackRepository tracks,LibraryRootRepository roots,PlaylistRepository lists,long collection,long playlist,string directory,ServerSettings settings,string manifest,string group,bool prepareOnly=false)
+    public static async Task RunAsync(HttpClient client,Collaboration collaboration,TrackRepository tracks,LibraryRootRepository roots,PlaylistRepository lists,long collection,long playlist,string directory,ServerSettings settings,string manifest,string group,bool prepareOnly=false,bool single=false,bool continuity=false)
     {
-        settings.AutoStemBeatSync=true;settings.ContinuousRoomAudioEnabled=true;
+        settings.AutoStemBeatSync=!continuity;settings.ContinuousRoomAudioEnabled=true;
         using var document=JsonDocument.Parse(await File.ReadAllTextAsync(manifest));
         var rows=document.RootElement.EnumerateArray().Where(r=>r.GetProperty("group").GetString()==group).Take(3).ToArray();
         if(rows.Length!=3)throw new Exception("Three sources required for "+group);
@@ -33,12 +33,25 @@ internal static class RealRadioSequenceChecks
                 var state=await State();var transition=await collaboration.ReadLiveTransitionAsync(collection);
                 if(transition.Plan is {} plan&&plan.TrackId==expectedA&&plan.NextTrackId==expectedB)
                 {
-                    if(plan.RequiresReview||!plan.BeatSyncVerified)throw new Exception("Real automatic plan rejected: "+string.Join(";",plan.Warnings??[]));
+                    if(plan.RequiresReview||!plan.BeatSyncVerified&&!plan.ContinuityFallback)throw new Exception("Real automatic plan rejected: "+string.Join(";",plan.Warnings??[]));
+                    if(plan.BeatSyncVerified&&(plan.SourceMaxKickErrorMs is not <=4||plan.SourceCheckedKicks is not >=24))throw new Exception("Published A/B source attacks do not have a complete absolute alignment proof");
+                    Console.WriteLine($"REAL SOURCE ALIGNMENT {plan.SourceCheckedKicks} common attacks, max {plan.SourceMaxKickErrorMs:0.00} ms");
+                    if((plan.SourceMaxKickErrorMs??0)+(plan.RenderedMaxKickErrorMs??0)>4||plan.RenderedMaxKickErrorMs is >4||plan.RenderedCheckedKicks is >0 and <12)throw new Exception("Published processor proof is outside the per-attack timing requirement");
+                    if(Environment.GetEnvironmentVariable("CRATEBASE_TEST_TEMPO_PROFILE") is {} expectedProfile&&plan.TempoProcessor!=expectedProfile)throw new Exception("Expected verified processor profile "+expectedProfile+", received "+plan.TempoProcessor);
+                    Console.WriteLine($"REAL PROCESSOR {plan.TempoProcessor??"original"}: {plan.RenderedCheckedKicks} checked attacks; max additional error {plan.RenderedMaxKickErrorMs:0.00} ms; outgoing release {plan.OutgoingReleaseMs:0} ms");
                     if(state.Mix?.Key==plan.Key){Console.WriteLine($"REAL PLAN {expectedA}->{expectedB}: {plan.OverlapBars} bars, {(plan.Markers.EndMs-plan.Markers.StartMs)/1000:0.0}s, drift {plan.PairDriftMs:0.0}ms");return plan;}
                 }
                 await Task.Delay(500);
             }
             throw new Exception("Real automatic plan not ready in two minutes");
+        }
+        if(continuity){
+            var flags=System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic;
+            var dictionary=typeof(Collaboration).GetField("rooms",flags)!.GetValue(collaboration)!;var privateRoom=dictionary.GetType().GetProperty("Item")!.GetValue(dictionary,[collection])!;
+            var cancel=(CancellationTokenSource?)privateRoom.GetType().GetField("MixCancel")!.GetValue(privateRoom);cancel?.Cancel();
+            var rendered=await RoomMixRenderer.PrepareContinuity(new string('C',64),Path.Combine(directory,"continuity"),rows[0].GetProperty("file").GetString()!,rows[1].GetProperty("file").GetString()!, (await tracks.GetByIdAsync(ids[0]))!, (await tracks.GetByIdAsync(ids[1]))!,settings.FfmpegPath,default);
+            var state=await State();void Set(string field,object value)=>privateRoom.GetType().GetField(field)!.SetValue(privateRoom,value);
+            Set("MixKey",rendered.Info.Key);Set("MixNext",ids[1]);Set("MixJob",Task.FromResult(rendered));Set("MixActive",true);Set("ContinuityEntry",state.Queue[state.Index].Id);
         }
         var first=await Ready(ids[0],ids[1]);
         if(prepareOnly)
@@ -57,7 +70,7 @@ internal static class RealRadioSequenceChecks
         var receipt=new LiveMp3Receipt();var copying=receipt.CopyAsync(stream,recording,lifetime.Token);var part=0;var planInUse=first;
         try
         {
-            while(part<2)
+            while(part<(single?1:2))
             {
                 await Task.Delay(250,lifetime.Token);var state=await State();
                 if(state.ContinuousAudioKey!=identity)throw new Exception("Real automatic handoff replaced HTTP identity");
@@ -65,12 +78,12 @@ internal static class RealRadioSequenceChecks
                 var expected=planInUse.Markers.IncomingMs+(planInUse.Markers.EndMs-planInUse.Markers.StartMs)*planInUse.Tempo;
                 if(state.Track?.Id!=ids[part+1]||Math.Abs(state.PositionMs-expected)>1500)throw new Exception($"Wrong real handoff: {state.Track?.Id} at {state.PositionMs}; expected {expected}");
                 part++;Console.WriteLine($"REAL HANDOFF {part}/2 at incoming {state.PositionMs:0}ms; one HTTP stream");
-                if(part<2)planInUse=await Ready(ids[part],ids[part+1]);
+                if(part<(single?1:2))planInUse=await Ready(ids[part],ids[part+1]);
             }
             await Task.Delay(2000,lifetime.Token);
         }
         finally{lifetime.Cancel();try{await copying;}catch(OperationCanceledException){} }
         if(receipt.MaxDeficitMs>200||receipt.Frames<1000)throw new Exception($"Real HTTP audio starvation {receipt.MaxDeficitMs}ms");
-        Console.WriteLine($"PASS: Three real {group} tracks, two automatically analysed and executed transitions, same HTTP response; delivery deficit {receipt.MaxDeficitMs:0}ms. Fixture: {directory}");
+        Console.WriteLine($"PASS: Real {group} audio, {part} automatically analysed and executed transition(s), same HTTP response; delivery deficit {receipt.MaxDeficitMs:0}ms. Fixture: {directory}");
     }
 }

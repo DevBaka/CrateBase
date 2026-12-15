@@ -3,17 +3,18 @@ using Cratebase.Server;
 using Cratebase.Core.Models;
 internal static class AutomixDspChecks
 {
-    public static async Task PairAsync(string a,string b,string directory,bool stems=true,double bpm=142)
+    public static async Task PairAsync(string a,string b,string directory,bool stems=true,double bpm=142,int bars=0)
     {
         Directory.CreateDirectory(directory);var ffmpeg=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"Cratebase","tools","ffmpeg.exe");var generator=new Cratebase.Analysis.FfmpegWaveformGenerator(ffmpeg,100000);
         var wa=await generator.GenerateAsync(a)??throw new Exception("No A audio");var wb=await generator.GenerateAsync(b)??throw new Exception("No B audio");
         var la=Cratebase.Analysis.LocalBeatGrid.Analyze(wa,wa.DurationMs,bpm,wa.DurationMs-60000,wa.DurationMs-2000);var lb=Cratebase.Analysis.LocalBeatGrid.Analyze(wb,wb.DurationMs,bpm,0,60000);
         Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(new{a=la,b=lb,durationA=wa.DurationMs,durationB=wb.DurationMs}));
-        var result=await RoomMixRenderer.Prepare("pair-proof",directory,a,b,new(){Id=9101,Bpm=bpm,DurationMs=(int)wa.DurationMs,RelativePath=a,GenreRaw=a.Contains("Hands",StringComparison.OrdinalIgnoreCase)?"Hands Up":"Techno"},new(){Id=9102,Bpm=bpm,DurationMs=(int)wb.DurationMs,RelativePath=b,GenreRaw=b.Contains("Hands",StringComparison.OrdinalIgnoreCase)?"Hands Up":"Techno"},"genre",null,ffmpeg,CancellationToken.None,allowStemBeatSync:stems);
+        var result=await RoomMixRenderer.Prepare("pair-proof",directory,a,b,new(){Id=9101,Bpm=bpm,DurationMs=(int)wa.DurationMs,RelativePath=a,GenreRaw=a.Contains("Hands",StringComparison.OrdinalIgnoreCase)?"Hands Up":"Techno"},new(){Id=9102,Bpm=bpm,DurationMs=(int)wb.DurationMs,RelativePath=b,GenreRaw=b.Contains("Hands",StringComparison.OrdinalIgnoreCase)?"Hands Up":"Techno"},"genre",null,ffmpeg,CancellationToken.None,allowStemBeatSync:stems,requestedBars:bars);
+        if(Environment.GetEnvironmentVariable("CRATEBASE_TEST_EXPECT_VERIFIED")=="1"&&(result.Info.RequiresReview||!result.Info.BeatSyncVerified))throw new Exception("Requested real mix is not verified: "+string.Join(";",result.Info.Warnings??[]));
         await File.WriteAllTextAsync(Path.Combine(directory,"plan.json"),System.Text.Json.JsonSerializer.Serialize(result.Info,new System.Text.Json.JsonSerializerOptions{WriteIndented=true}));Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(result.Info));Console.WriteLine("Pair proof: "+result.File);
         var probeDir=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"Cratebase","live-analysis");
-        foreach(var file in new DirectoryInfo(probeDir).EnumerateFiles("*.json").OrderByDescending(f=>f.LastWriteTimeUtc).Take(4))
-        {var report=System.Text.Json.JsonSerializer.Deserialize<Cratebase.Analysis.StemVocalReport>(await File.ReadAllTextAsync(file.FullName),new System.Text.Json.JsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web));if(report!=null)Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(new{report.ElapsedSeconds,grids=report.Windows.Select(w=>w.DrumGrid(bpm))}));}
+        foreach(var file in new DirectoryInfo(probeDir).EnumerateFiles("*.json").Where(f=>!f.Name.Contains(".plan.")&&!f.Name.Contains(".debug.")).OrderByDescending(f=>f.LastWriteTimeUtc).Take(4))
+        {var json=await File.ReadAllTextAsync(file.FullName);using var document=System.Text.Json.JsonDocument.Parse(json);if(document.RootElement.ValueKind!=System.Text.Json.JsonValueKind.Object||!document.RootElement.TryGetProperty("windows",out _)&&!document.RootElement.TryGetProperty("Windows",out _))continue;var report=System.Text.Json.JsonSerializer.Deserialize<Cratebase.Analysis.StemVocalReport>(json,new System.Text.Json.JsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web));if(report!=null)Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(new{report.ElapsedSeconds,grids=report.Windows.Select(w=>w.DrumGrid(bpm))}));}
     }
     public static async Task RunAsync()
     {
@@ -105,7 +106,23 @@ internal static class AutomixDspChecks
         var residuals=Enumerable.Range(0,29).Select(n=>{var t=8.1+n*.5;return (Peak(t,1)-Peak(t,0))*1000;}).ToArray();
         Console.WriteLine($"Rendered transient offsets: {residuals.Min():0.0} to {residuals.Max():0.0} ms");
         if(residuals.Any(t=>Math.Abs(t)>5)||residuals.Max()-residuals.Min()>5)throw new Exception("Rendered tempo adjustment does not retain aligned transients");
-        Console.WriteLine("PASS: Differently paced pulse tracks remain aligned in actual rendered audio across the blend");Console.WriteLine("Fixture: "+dir);
+        Console.WriteLine("PASS: Differently paced pulse tracks remain aligned in actual rendered audio across the blend");
+        var held=Path.Combine(dir,"held-vocal.wav");
+        var heldGraph=Cratebase.Analysis.BassTradeDsp.Split("0:a","al","ah")+Cratebase.Analysis.BassTradeDsp.Split("1:a","bl","bh")+
+            Cratebase.Analysis.BassTradeDsp.Blend("al","ah","bl","bh",20,4,.5,"mix",16);
+        await Cratebase.Analysis.TransitionRenderer.RunAsync(ffmpeg,["-nostdin","-v","error","-i",a,"-i",b,"-filter_complex",heldGraph,"-map","[mix]","-t","20","-c:a","pcm_s16le",held],default);
+        bytes=await Decode(held);var heldVocal=Amplitude(12,1000);var releasedVocal=Amplitude(18,1000,1);
+        if(heldVocal<.0048||releasedVocal>=heldVocal*.6||Amplitude(12,45)>.0001||Amplitude(12,90)<.028)throw new Exception("Delayed upper-band release damaged the vocal hold or independent bass ownership");
+        Console.WriteLine($"PASS: Actual audio retains outgoing 1-kHz vocal proxy after bass trade ({heldVocal:0.00000}), then fades after phrase release ({releasedVocal:0.00000}); only B owns the bass");
+        var supported=Path.Combine(dir,"fill-supported.wav");
+        var supportGraph=Cratebase.Analysis.BassTradeDsp.Split("0:a","al","ah")+Cratebase.Analysis.BassTradeDsp.Split("1:a","bl","bh")+
+            Cratebase.Analysis.BassTradeDsp.Blend("al","ah","bl","bh",20,14,.5,"mix",16,[new(4000,8000)]);
+        await Cratebase.Analysis.TransitionRenderer.RunAsync(ffmpeg,["-nostdin","-v","error","-i",a,"-i",b,"-filter_complex",supportGraph,"-map","[mix]","-t","20","-c:a","pcm_s16le",supported],default);
+        bytes=await Decode(supported);
+        if(Amplitude(2,45,1)<.028||Amplitude(2,90,1)>.0001||Amplitude(5,45,1)>.0001||Amplitude(5,90,1)<.028||Amplitude(10,45,1)<.028||Amplitude(10,90,1)>.0001||Amplitude(16,90,1)<.028||Amplitude(5,1000,1)<.0048)throw new Exception("A fill bridge doubled/muted bass, changed outgoing vocals, or altered the final takeover");
+        foreach(var at in new[]{3.5,3.7,7.5,7.7,13.5,13.7})if(Math.Abs(Amplitude(at,45,.2)+Amplitude(at,90,.2)-.03)>.002)throw new Exception("Complementary fill handoff gains lost unity");
+        Console.WriteLine("PASS: Rendered fill support transfers only bass A→B→A, keeps vocals up, retains unity low-band gain and finishes with the planned final B takeover");
+        Console.WriteLine("Fixture: "+dir);
         Track withBpm(double bpm)=>new(){Id=2,Bpm=bpm,DurationMs=30000,GenreRaw="Techno"};
     }
 }

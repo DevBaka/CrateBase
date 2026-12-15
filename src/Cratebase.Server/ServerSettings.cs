@@ -7,6 +7,7 @@ public sealed class ServerSettings
     public bool ContinuousRoomAudioEnabled {get;set;}=true;
     public bool AutoStemBeatSync {get;set;}=true;
     public bool AutoDjCandidateRetry {get;set;}=true;
+    public string DefaultDjFolder {get;set;}="";
     public bool AllowListeningDownloads {get;set;}=true;
     public string ListeningDownloadFolder {get;set;}=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyMusic),"Cratebase Downloads");
     public bool Enabled { get; set; }

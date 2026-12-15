@@ -27,6 +27,7 @@ public sealed class WorkspaceSettings
     public double TopHeight { get; set; } = 380;
     public bool DualPane { get; set; }
     public bool ShufflePlayback {get;set;}
+    public bool ExcludeAcapellaInstrumental {get;set;}=true;
     public bool FavoritesExpanded {get;set;}=true;
     public double ClubBudgetGb { get; set; } = 500;
     public List<MidiBinding> Midi { get; set; } = new();
@@ -184,6 +185,7 @@ public sealed partial class WorkspaceWindow : Window
         tools.Children.Add(_keyboardButton);tools.Children.Add(_globalKeysToggle);
         tools.Children.Add(_mediaKeysMode);
         tools.Children.Add(Button("Ansicht",ViewOptionsAsync));
+        tools.Children.Add(Button("Updates",UpdatesDialogAsync));
         var split=new CheckBox { Content="Zweite Trackliste anzeigen",Margin=new Thickness(8,0) };
         split.IsCheckedChanged+=async (_,_)=> { if(_restoring) return; _settings.DualPane=split.IsChecked==true; ApplySplit(); await Safe(async ()=> { if(_settings.DualPane&&_panes[1].Tracks.Count==0) await _panes[1].ReloadAsync(); await SaveSettings(); }); };
         split.Name="DualPaneToggle"; tools.Children.Add(split);

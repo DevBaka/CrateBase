@@ -11,7 +11,12 @@ public static partial class PlaybackIdentity
         if(!string.IsNullOrWhiteSpace(a.ContentHash)&&string.Equals(a.ContentHash,b.ContentHash,StringComparison.OrdinalIgnoreCase))return true;
         if(a.LibraryRootId==b.LibraryRootId&&!string.IsNullOrWhiteSpace(a.RelativePath)&&string.Equals(a.RelativePath.Replace('\\','/'),b.RelativePath.Replace('\\','/'),StringComparison.OrdinalIgnoreCase))return true;
         var artist=Normalize(a.Artist);var title=Normalize(a.Title);
-        return artist.Length>0&&artist is not("unbekannt" or "unknown" or "unknown artist")&&title.Length>0&&artist==Normalize(b.Artist)&&title==Normalize(b.Title)
+        var knownArtist=artist.Length>0&&artist is not("unbekannt" or "unknown" or "unknown artist");
+        // Downloaded files often carry "Artist - Title" in Title only. Do not
+        // treat generic unknown-artist titles as recordings, but retain this
+        // explicit artist/title identity across copied files.
+        var titleContainsArtist=title.Contains(" - ",StringComparison.Ordinal)&&title.Length>8;
+        return (knownArtist||titleContainsArtist)&&title.Length>0&&artist==Normalize(b.Artist)&&title==Normalize(b.Title)
             &&a.DurationMs>0&&b.DurationMs>0&&Math.Abs((long)a.DurationMs-b.DurationMs)<=2000;
     }
     private static string Normalize(string? text)=>Spaces().Replace(Extension().Replace((text??"").Normalize(NormalizationForm.FormKC).Trim(),"")," ").ToLowerInvariant();

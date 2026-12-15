@@ -16,6 +16,7 @@ public sealed partial class Collaboration
     }
     private async Task PrepareRoomMix(Room room,Track? a,CollabGrant grant,PlaylistNode[] scope,ServerSettings settings,StreamCache streamCache,CancellationToken ct)
     {
+        if(room.MixStyle=="off"&&a!=null)await EnsureDefaultRadioSource(room,a,grant,settings,ct);
         if(room.MixStyle=="off"||a==null){room.MixActive=false;return;}
         var currentOccurrence=room.Index>=0&&room.Index<room.Queue.Count?room.Queue[room.Index].Id:(Guid?)null;
         if(room.ContinuityEntry!=null&&(room.ContinuityEntry!=currentOccurrence||room.Index+1>=room.Queue.Count||room.Queue[room.Index+1].TrackId!=room.MixNext))room.ContinuityEntry=null;
@@ -29,8 +30,14 @@ public sealed partial class Collaboration
         // Once audible, keep this exact pair/render pinned until its handoff. Queue edits may
         // prepare later material but must never replace the stream in the middle of a bass trade.
         if(room.MixActive&&room.MixJob?.IsCompletedSuccessfully==true&&room.Position(DateTime.UtcNow)>=room.MixJob.Result.Info.Markers.StartMs)return;
+        // A prefilled automatic queue can survive source changes and restarts.
+        // Apply the room-wide recording memory before activating its next mix.
+        while(room.Index+1<room.Queue.Count&&room.Queue[room.Index+1].Automatic&&
+            room.Queue[room.Index+1].Id!=room.LoggedIncomingHistoryEntry&&
+            RecentlyAudible(room,await ListeningTrack(room.Queue[room.Index+1].TrackId,grant,scope,ct),room.Source))
+        {room.Queue.RemoveAt(room.Index+1);room.Revision++;room.MixCancel?.Cancel();room.MixJob=null;room.MixKey=null;room.MixActive=false;}
         if(ActivatePreparedMix(room,a))return;
-        if(room.Mode=="dj"&&room.Source==null)room.Source=new RoomSource(grant.Id,grant.RootId,"",a.Id,null){Label="Hörraum-Collection"};
+        await EnsureDefaultRadioSource(room,a,grant,settings,ct);
         var occurrence=room.Index>=0&&room.Index<room.Queue.Count?room.Queue[room.Index].Id:(Guid?)null;
         if(room.MixSelectionEntry!=occurrence){room.MixSelectionEntry=occurrence;room.RejectedMixTracks.Clear();room.MixSelectionNote=null;}
         if(settings.AutoDjCandidateRetry)await RetryUnsuitableMixAsync(room,a,grant,scope,ct);
@@ -44,19 +51,23 @@ public sealed partial class Collaboration
         }
         if(room.Index+1>=room.Queue.Count){room.MixActive=false;room.MixCancel?.Cancel();room.MixJob=null;room.MixKey=null;return;}
         var b=await RoomDuration(await ListeningTrack(room.Queue[room.Index+1].TrackId,grant,scope,ct),settings,ct);
-        var analysisDeadline=8*240000/a.Bpm.GetValueOrDefault(120); // preparation watchdog, not the musical mix length
+        var analysisDeadline=Math.Max(60000,8*240000/a.Bpm.GetValueOrDefault(120)); // preparation watchdog, not the musical mix length
         var analysisLate=a.DurationMs-room.Position(DateTime.UtcNow)<analysisDeadline;
+        var pendingTooLate=analysisLate&&(a.DurationMs-room.Position(DateTime.UtcNow)<35000||DateTime.UtcNow-room.MixStartedUtc>=TimeSpan.FromSeconds(30));
         var needsFallback=room.DjSettings.RunsAutonomously&&room.Mode!="off"&&room.Markers==null&&room.MixJob!=null&&!room.MixActive&&
-            (room.MixJob.IsFaulted||room.MixJob.IsCanceled||room.MixJob.IsCompletedSuccessfully&&room.MixJob.Result.Info.RequiresReview||!room.MixJob.IsCompleted&&analysisLate)&&
+            (room.MixJob.IsFaulted||room.MixJob.IsCanceled||room.MixJob.IsCompletedSuccessfully&&room.MixJob.Result.Info.RequiresReview||!room.MixJob.IsCompleted&&pendingTooLate)&&
             (room.RejectedMixTracks.Count>=24||analysisLate||room.MixSelectionNote?.Contains("kein weiterer passender Kandidat")==true);
         if(needsFallback){
             var allRoots=await roots.GetAllAsync(ct);string SourcePath(Track t)=>LibraryServer.ContainedPath(allRoots.First(r=>r.Id==t.LibraryRootId).Path,t.RelativePath);
             var fallbackKey=Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes("continuity|"+Guid.NewGuid().ToString("N"))));var fallbackDirectory=System.IO.Path.Combine(cacheDirectory??System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"Cratebase","collab-cache"),"automix");
-            room.MixCancel?.Cancel();room.MixCancel?.Dispose();room.MixCancel=new(TimeSpan.FromSeconds(30));var fallbackToken=room.MixCancel.Token;
+            room.MixCancel?.Cancel();room.MixCancel?.Dispose();room.MixCancel=new(TimeSpan.FromSeconds(45));var fallbackToken=room.MixCancel.Token;
             room.ContinuityEntry=currentOccurrence;room.MixNext=b.Id;room.MixKey=fallbackKey;room.MixStartedUtc=DateTime.UtcNow;
             var sourceA=SourcePath(a);var sourceB=SourcePath(b);
-            room.MixJob=Task.Run(()=>RoomMixRenderer.PrepareContinuity(fallbackKey,fallbackDirectory,sourceA,sourceB,a,b,settings.FfmpegPath,fallbackToken));
-            room.MixSelectionNote="DJ-Automatik: kein weiterer bestätigter langer Mix; autonomer kurzer Ausweichübergang wird vorbereitet.";return;
+            room.MixJob=Task.Run(()=>RoomMixRenderer.PrepareContinuity(fallbackKey,fallbackDirectory,sourceA,sourceB,a,b,settings.FfmpegPath,fallbackToken,()=>{
+                var position=room.Position(DateTime.UtcNow);
+                return position+(room.Playing?Math.Min(6000,Math.Max(1000,a.DurationMs-position-2000)):1000);
+            }));
+            room.MixSelectionNote="DJ-Automatik: kein weiterer bestätigter langer Mix; pegelgeführte Überblendung wird vorbereitet.";return;
         }
 
         if(room.Mode=="dj"&&!double.IsFinite(DjCost(a,b))&&room.Source!=null&&PendingRoomCount(room)<PendingRoomLimit)
@@ -74,7 +85,7 @@ public sealed partial class Collaboration
         var localRoots=await roots.GetAllAsync(ct);
         string PathFor(Track t)=>LibraryServer.ContainedPath(localRoots.First(r=>r.Id==t.LibraryRootId).Path,t.RelativePath);
         var pa=PathFor(a);var pb=PathFor(b);var fa=new FileInfo(pa);var fb=new FileInfo(pb);
-        var key=Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes($"mix-v37-per-attack-render-proof|{pa}|{pb}|{a.Id}|{b.Id}|{a.Bpm}|{b.Bpm}|{a.DurationMs}|{b.DurationMs}|{fa.Length}|{fa.LastWriteTimeUtc.Ticks}|{fb.Length}|{fb.LastWriteTimeUtc.Ticks}|{room.MixStyle}|{room.DjSettings.StemAnalysis}|{settings.AutoStemBeatSync}|{room.DjSettings.OverlapBars}|{room.EarliestMixStart}|{JsonSerializer.Serialize(room.Markers)}|{JsonSerializer.Serialize(room.BeatAnchor)}")));
+        var key=Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes($"mix-v47-source-transients-and-phrase-context|{pa}|{pb}|{a.Id}|{b.Id}|{a.Bpm}|{b.Bpm}|{a.DurationMs}|{b.DurationMs}|{fa.Length}|{fa.LastWriteTimeUtc.Ticks}|{fb.Length}|{fb.LastWriteTimeUtc.Ticks}|{room.MixStyle}|{room.DjSettings.StemAnalysis}|{settings.AutoStemBeatSync}|{room.DjSettings.OverlapBars}|{room.EarliestMixStart}|{JsonSerializer.Serialize(room.Markers)}|{JsonSerializer.Serialize(room.BeatAnchor)}")));
         if(key!=room.MixKey)
         {
             room.ApprovedMixKey=null;
@@ -92,7 +103,7 @@ public sealed partial class Collaboration
                 var originalReady=settings.ContinuousRoomAudioEnabled?Task.CompletedTask:Task.Run(async()=>{foreach(var bitrate in StreamCache.Bitrates)await streamCache.PrepareAsync(pb,bitrate,settings,warming.Token);},warming.Token);
                 try
                 {
-                var result=await RoomMixRenderer.Prepare(key,folder,pa,pb,a,b,style,markers,settings.FfmpegPath,token,earliest,pinned,stemAnalysis,settings.AutoStemBeatSync,anchor,requestedBars,deferRejectedRender:true);
+                var result=await RoomMixRenderer.Prepare(key,folder,pa,pb,a,b,style,markers,settings.FfmpegPath,token,earliest,pinned,stemAnalysis,settings.AutoStemBeatSync,anchor,requestedBars,deferRejectedRender:true,earliestReadyStart:()=>Math.Ceiling((room.Position(DateTime.UtcNow)+20000)/1000)*1000);
                 // Publish only after the default browser stream is ready. Otherwise replacing
                 // a playing source can wait for an entire song to transcode and cause silence.
                 // Every offered profile must be ready before publishing the mix.

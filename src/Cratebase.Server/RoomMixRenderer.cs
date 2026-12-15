@@ -4,7 +4,7 @@ using Cratebase.Analysis;
 using Cratebase.Core.Models;
 namespace Cratebase.Server;
 public sealed record RoomMixMarkers(double StartMs,double TradeMs,double EndMs,double IncomingMs,double? GridAMs=null,double? GridBMs=null);
-public sealed record RoomMixInfo(string Key,long NextTrackId,RoomMixMarkers Markers,double Tempo,string Style,string Note,long TrackId=0,double GridAMs=0,double GridBMs=0,double BpmA=0,double BpmB=0,int OverlapBars=0,double Confidence=0,string[]? Warnings=null,VocalActivity[]? VocalsA=null,VocalActivity[]? VocalsB=null,bool RequiresReview=false,bool BeatSyncVerified=false,double[]? KickReturnsA=null,double[]? KickReturnsB=null,double? PairOffsetMs=null,double? PairDriftMs=null,double? PairCorrelation=null,double? TimingCorrectionMs=null,string? PairMethod=null,StemSection[]? SectionsA=null,StemSection[]? SectionsB=null,bool ContinuityFallback=false,TempoAnchor[]? TimingAnchors=null,double? RenderedAdvanceMs=null);
+public sealed record RoomMixInfo(string Key,long NextTrackId,RoomMixMarkers Markers,double Tempo,string Style,string Note,long TrackId=0,double GridAMs=0,double GridBMs=0,double BpmA=0,double BpmB=0,int OverlapBars=0,double Confidence=0,string[]? Warnings=null,VocalActivity[]? VocalsA=null,VocalActivity[]? VocalsB=null,bool RequiresReview=false,bool BeatSyncVerified=false,double[]? KickReturnsA=null,double[]? KickReturnsB=null,double? PairOffsetMs=null,double? PairDriftMs=null,double? PairCorrelation=null,double? TimingCorrectionMs=null,string? PairMethod=null,StemSection[]? SectionsA=null,StemSection[]? SectionsB=null,bool ContinuityFallback=false,TempoAnchor[]? TimingAnchors=null,double? RenderedAdvanceMs=null,double? OutgoingReleaseMs=null,string? TempoProcessor=null,double? RenderedMaxKickErrorMs=null,int? RenderedCheckedKicks=null,BassBridge[]? BassBridges=null,double? SourceMaxKickErrorMs=null,int? SourceCheckedKicks=null);
 internal sealed record RoomMixResult(RoomMixInfo Info,string File,float[][] WaveA,float[][] WaveB,long DurationA,long DurationB,WaveformData? DetailA=null,WaveformData? DetailB=null,Func<CancellationToken,Task<RoomMixResult>>? Preview=null);
 internal sealed record RoomBeatAnchor(long TrackId,double GridMs,double Bpm);
 internal static partial class RoomMixRenderer
@@ -16,7 +16,7 @@ internal static partial class RoomMixRenderer
             throw new ArgumentException("Übergangsmarker liegen außerhalb der Tracks (ungültige Überlappung).");
         return m;
     }
-    internal static async Task<RoomMixResult> Prepare(string key,string directory,string fileA,string fileB,Track a,Track b,string style,RoomMixMarkers? manual,string ffmpeg,CancellationToken ct,double earliestStartMs=0,IReadOnlySet<string>? pinnedKeys=null,bool stemAnalysis=false,bool allowStemBeatSync=false,RoomBeatAnchor? inheritedAnchor=null,int requestedBars=0,bool deferRejectedRender=false)
+    internal static async Task<RoomMixResult> Prepare(string key,string directory,string fileA,string fileB,Track a,Track b,string style,RoomMixMarkers? manual,string ffmpeg,CancellationToken ct,double earliestStartMs=0,IReadOnlySet<string>? pinnedKeys=null,bool stemAnalysis=false,bool allowStemBeatSync=false,RoomBeatAnchor? inheritedAnchor=null,int requestedBars=0,bool deferRejectedRender=false,Func<double>? earliestReadyStart=null)
     {
         if(a.Bpm is not >40||b.Bpm is not >40||a.DurationMs<20000||b.DurationMs<20000)throw new ArgumentException("Automix benötigt BPM und Tracks mit mindestens 20 Sekunden Länge.");
         var tempo=a.Bpm.GetValueOrDefault()/b.Bpm.GetValueOrDefault();if(tempo is <.94 or >1.06)throw new ArgumentException("BPM-Anpassung über 6 %: normale Wiedergabe als Rückfall.");
@@ -85,7 +85,7 @@ internal static partial class RoomMixRenderer
             var markers=Validate(manual??new(plan.StartMs,plan.TradeMs,plan.EndMs,plan.IncomingMs),a,b,tempo);
             var note=plan.Profile+" · "+string.Join(" · ",plan.Warnings);
             var warnings=plan.Warnings.ToList();
-            StemSection[]? sectionsA=SongStructureMap.Analyze(wa,sa),sectionsB=SongStructureMap.Analyze(wb,sb);VocalActivity[]? vocalsA=null,vocalsB=null;double[]? kickReturnsA=null,kickReturnsB=null;ElasticKickAlignment? elastic=null;BeatPairFit? pairFit=null;double? timingCorrection=null;VocalActivity[] vocalDuck=[];StemVocalReport? stemReport=null;StemArrangementPlan? stemPlan=null;GuidedKickEvidence? guidedA=null,guidedB=null;
+            StemSection[]? sectionsA=SongStructureMap.Analyze(wa,sa),sectionsB=SongStructureMap.Analyze(wb,sb);VocalActivity[]? vocalsA=null,vocalsB=null;double[]? kickReturnsA=null,kickReturnsB=null;ElasticKickAlignment? elastic=null;BeatPairFit? pairFit=null;double? timingCorrection=null;VocalActivity[] vocalDuck=[];StemVocalReport? stemReport=null;StemArrangementPlan? stemPlan=null;GuidedKickEvidence? guidedA=null,guidedB=null;KickAlignmentResult? alignmentProof=null;
             var requiresReview=manual==null&&(!verified||allowStemBeatSync);
             if(requiresReview)warnings.Add($"Lokale Beat-Ausrichtung nicht belegt (A {localA.Coverage:P0}, B {localB.Coverage:P0}); keine automatische Überblendung ohne Prüfung.");
             if(verified)note+=$" · Lokale Kick-Raster: {localA.Bpm:0.###} / {localB.Bpm:0.###} BPM, Restdrift {localA.DriftMs:0}/{localB.DriftMs:0} ms";
@@ -102,11 +102,14 @@ internal static partial class RoomMixRenderer
                     {
                         var data=Environment.GetEnvironmentVariable("CRATEBASE_DATA_DIR")??Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"Cratebase");
                         var outroEvidence=sa.Phrases.Where(p=>p.AudioEvidence&&p.PositionMs>=a.DurationMs*.5&&p.PositionMs<markers.EndMs).OrderByDescending(p=>p.PositionMs).Take(4).Select(p=>(double)p.PositionMs).DefaultIfEmpty(markers.StartMs).Min();
-                        var analysisBars=Math.Max(64,(requestedBars>0?requestedBars:ElectronicTransitionPlanner.OverlapBars(a,b,style))*2);
-                        var probeStartA=Math.Max(0,Math.Min(Math.Min(markers.StartMs-8*bar,outroEvidence),markers.EndMs-analysisBars*bar));
+                        var analysisBars=requestedBars>0?Math.Max(64,requestedBars):Math.Max(64,ElectronicTransitionPlanner.OverlapBars(a,b,style)*2);
+                        // Context is not overlap length. Leave headroom for the
+                        // later measured tempo/bar phase instead of losing an
+                        // entire four-bar candidate to a few missing milliseconds.
+                        var probeStartA=Math.Max(0,Math.Min(Math.Min(markers.StartMs-8*bar,outroEvidence),markers.EndMs-(analysisBars+4)*bar));
                         var probeStartB=manual==null?0:markers.IncomingMs;
                         var incomingEvidence=sb.Phrases.Where(p=>p.AudioEvidence&&p.PositionMs>probeStartB).OrderBy(p=>p.PositionMs).Take(6).Select(p=>(double)p.PositionMs).DefaultIfEmpty(b.DurationMs*.5).Max();
-                        var probeEndB=Math.Min(b.DurationMs,Math.Max(probeStartB+(markers.EndMs-probeStartA)*tempo,incomingEvidence+8*240000/sb.Bpm));
+                        var probeEndB=Math.Min(b.DurationMs,Math.Max(probeStartB+(markers.EndMs-probeStartA)*tempo+8*240000/sb.Bpm,incomingEvidence+8*240000/sb.Bpm));
                         report=await new StemVocalProbe(data,ffmpeg).AnalyzeAsync(fileA,fileB,probeStartA,markers.EndMs,probeStartB,probeEndB,budget.Token);
                     }
                     catch(OperationCanceledException) when(!ct.IsCancellationRequested){requiresReview=true;warnings.Add("Stem-Voranalyse überschreitet 60 Sekunden; Vocalfreiheit ungeprüft – Freigabe erforderlich");}
@@ -125,8 +128,26 @@ internal static partial class RoomMixRenderer
                     }
                     if(manual==null)
                     {
+                        // Heavy model work advanced playback since this job
+                        // began. Plan against the live clock, with render lead,
+                        // rather than selecting a phrase already in the past.
+                        if(earliestReadyStart!=null)earliestStartMs=Math.Max(earliestStartMs,earliestReadyStart());
                         var arrangementEndLimit=markers.EndMs;
                         var arrangement=StemArrangementPlanner.Plan(a,b,sa,sb,report,plan,earliestStartMs,requestedBars,arrangementEndLimit,learnedBars,allowVocalDucking:true);
+                        // The final drum section may be too fragmented, even though
+                        // the preceding phrase is a clean outro. Expand A only on
+                        // demand; retain the measured B intro and reuse cached spans.
+                        var expandedStart=Math.Max(0,report.Windows[0].StartMs-32*bar);
+                        if(!arrangement.Safe&&arrangement.Candidates is not{Count:>0}&&expandedStart+8*bar<report.Windows[0].StartMs&&earliestStartMs<report.Windows[0].StartMs-4*bar){
+                            using var expansion=CancellationTokenSource.CreateLinkedTokenSource(ct);expansion.CancelAfter(TimeSpan.FromSeconds(35));
+                            try{
+                                var data=Environment.GetEnvironmentVariable("CRATEBASE_DATA_DIR")??Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"Cratebase");
+                                var wider=await new StemVocalProbe(data,ffmpeg).AnalyzeAsync(fileA,fileB,expandedStart,markers.EndMs,report.Windows[1].StartMs,Math.Min(b.DurationMs,report.Windows[1].StartMs+report.Windows[1].Energy.Length*report.Windows[1].StepMs),expansion.Token);
+                                report=wider;stemReport=wider;
+                                if(earliestReadyStart!=null)earliestStartMs=Math.Max(earliestStartMs,earliestReadyStart());
+                                arrangement=StemArrangementPlanner.Plan(a,b,sa,sb,report,plan,earliestStartMs,requestedBars,arrangementEndLimit,learnedBars,allowVocalDucking:true);
+                            }catch(OperationCanceledException) when(!ct.IsCancellationRequested){}catch(IOException){}
+                        }
                         // A break outside the proposed overlap must not invalidate its outro.
                         // Fit the actual two intervals, replan on those grids, then verify again.
                         var referenceA=report.Windows[0].DrumGrid(a.Bpm.GetValueOrDefault());var referenceB=report.Windows[1].DrumGrid(b.Bpm.GetValueOrDefault());
@@ -148,22 +169,49 @@ internal static partial class RoomMixRenderer
                         }
                         plan=arrangement.Plan;
                         GuidedKickEvidence? kicksA=null,kicksB=null;
+                            async Task<GuidedKickEvidence?> Evidence(int index,TrackRhythm rhythm,double bpm,double from,double to,bool forceOriginal=false){
+                                var window=report.Windows[index];var evidence=GuidedKickGrid.Evidence(window,rhythm,bpm,from,to);
+                                var raw=window.SourceAudio;
+                                var covered=raw?.DrumEnvelope is {} values&&raw.DrumStartMs<=from+10&&raw.DrumStartMs+values.Length*raw.DrumStepMs>=to-10;
+                                if((forceOriginal||evidence?.Grid.Reliable!=true)&&!covered){
+                                    try{
+                                        // Keep raw decoding local to the proposal. A distant
+                                        // louder drop must not normalize away a quiet intro,
+                                        // or allocate an entire long recording for this check.
+                                        var padding=8*240000/bpm;
+                                        var original=await DirectStretchProof.ReadAudioRhythmAsync(ffmpeg,index==0?fileA:fileB,Math.Max(window.StartMs,from-padding),Math.Min(window.StartMs+window.Energy.Length*window.StepMs,to+padding),ct);
+                                        report.Windows[index]=window with{SourceAudio=original};
+                                        evidence=GuidedKickGrid.Evidence(report.Windows[index],rhythm,bpm,from,to);
+                                    }catch(IOException){}
+                                }
+                                if(forceOriginal&&report.Windows[index].SourceAudio is {} originalAudio){
+                                    var direct=GuidedKickGrid.Evidence(originalAudio,rhythm,bpm,from,to);
+                                    if(direct?.Grid.Reliable==true)return direct with{Source="source-audio"};
+                                }
+                                return evidence;
+                            }
                         if(rhythmA!=null&&rhythmB!=null)
                         {
                             for(var iteration=0;iteration<2;iteration++)
                             {
-                                kicksA=GuidedKickGrid.Evidence(report.Windows[0],rhythmA,sa.Bpm,plan.StartMs,plan.EndMs);
-                                kicksB=GuidedKickGrid.Evidence(report.Windows[1],rhythmB,sb.Bpm,plan.IncomingMs,plan.IncomingMs+(plan.EndMs-plan.StartMs)*tempo);
+                                kicksA=await Evidence(0,rhythmA,sa.Bpm,plan.StartMs,plan.EndMs);
+                                kicksB=await Evidence(1,rhythmB,sb.Bpm,plan.IncomingMs,plan.IncomingMs+(plan.EndMs-plan.StartMs)*tempo);
                                 if(kicksA?.Grid.Reliable!=true||kicksB?.Grid.Reliable!=true)break;
                                 sa=sa with{Bpm=kicksA.Grid.Bpm,GridMs=RefineEpoch(sa,kicksA.Grid)};sb=sb with{Bpm=kicksB.Grid.Bpm,GridMs=RefineEpoch(sb,kicksB.Grid)};tempo=sa.Bpm/sb.Bpm;
                                 if(tempo is <.94 or >1.06)throw new ArgumentException("Gemessene Kick-Tempi liegen außerhalb des Sync-Bereichs.");
                                 arrangement=StemArrangementPlanner.Plan(a,b,sa,sb,report,plan,earliestStartMs,requestedBars,arrangementEndLimit,learnedBars,allowVocalDucking:true);plan=arrangement.Plan;
                             }
-                            kicksA=GuidedKickGrid.Evidence(report.Windows[0],rhythmA,sa.Bpm,plan.StartMs,plan.EndMs);
-                            kicksB=GuidedKickGrid.Evidence(report.Windows[1],rhythmB,sb.Bpm,plan.IncomingMs,plan.IncomingMs+(plan.EndMs-plan.StartMs)*tempo);
+                            kicksA=await Evidence(0,rhythmA,sa.Bpm,plan.StartMs,plan.EndMs);
+                            kicksB=await Evidence(1,rhythmB,sb.Bpm,plan.IncomingMs,plan.IncomingMs+(plan.EndMs-plan.StartMs)*tempo);
                         }
                         stemPlan=arrangement;guidedA=kicksA;guidedB=kicksB;BeatPairFit Compare()=>kicksA?.Grid.Reliable==true&&kicksB?.Grid.Reliable==true?GuidedKickGrid.Compare(kicksA,kicksB,plan.StartMs,plan.EndMs,plan.IncomingMs,tempo):BeatPairAlignment.Analyze(report.Windows[0],report.Windows[1],plan.StartMs,plan.EndMs,plan.IncomingMs,tempo,sa.Bpm);
                         pairFit=Compare();
+                        if(kicksA!=null&&kicksB!=null&&rhythmA!=null&&rhythmB!=null&&!KickAlignmentProof.Measure(kicksA,kicksB,plan.StartMs,plan.EndMs,plan.IncomingMs,tempo).Aligned){
+                            kicksA=await Evidence(0,rhythmA,sa.Bpm,plan.StartMs,plan.EndMs,true);
+                            kicksB=await Evidence(1,rhythmB,sb.Bpm,plan.IncomingMs,plan.IncomingMs+(plan.EndMs-plan.StartMs)*tempo,true);
+                            if(kicksA?.Grid.Reliable==true&&kicksB?.Grid.Reliable==true){var directTempo=kicksA.Grid.Bpm/kicksB.Grid.Bpm;if(directTempo is >=.94 and <=1.06){tempo=directTempo;guidedA=kicksA;guidedB=kicksB;sa=sa with{Bpm=kicksA.Grid.Bpm,GridMs=RefineEpoch(sa,kicksA.Grid)};sb=sb with{Bpm=kicksB.Grid.Bpm,GridMs=RefineEpoch(sb,kicksB.Grid)};}}
+                            pairFit=Compare();
+                        }
                         if(pairFit.Reliable)
                         {
                             var shift=pairFit.OffsetMs*tempo;var entry=plan.IncomingMs+shift;
@@ -177,12 +225,27 @@ internal static partial class RoomMixRenderer
                         // when the entrance itself is drumless or offbeat.
                         // Keep it diagnostic; automatic release needs real kicks.
                         verified=pairFit.Reliable&&Math.Abs(pairFit.OffsetMs)<=8&&guidedA?.Grid.Reliable==true&&guidedB?.Grid.Reliable==true;
-                        if((!verified||!arrangement.Safe)&&rhythmA!=null&&rhythmB!=null&&arrangement.Candidates is {} options)
+                        if(verified&&guidedA!=null&&guidedB!=null&&!KickAlignmentProof.Measure(guidedA,guidedB,plan.StartMs,plan.EndMs,plan.IncomingMs,tempo).Aligned)verified=false;
+                        if(!verified&&arrangement.Safe&&guidedA?.Grid.Reliable==true&&guidedB?.Grid.Reliable==true&&
+                           KickAlignmentProof.Measure(guidedA,guidedB,plan.StartMs,plan.EndMs,plan.IncomingMs,tempo).Supported&&Math.Abs(pairFit.OffsetMs)<=8&&pairFit.DriftMs<=40){
+                            var lastKick=guidedA.TimesMs.Where(t=>t<plan.EndMs).DefaultIfEmpty(plan.StartMs).Max();
+                            var tailHasKicks=false;
+                            for(var at=lastKick+2*60000/sa.Bpm;at+4*60000/sa.Bpm<plan.EndMs;at+=240000/sa.Bpm)
+                                if(StemArrangementPlanner.HasKickBed(report.Windows[0],at,sa.Bpm,4)){tailHasKicks=true;break;}
+                            var requiredUntil=lastKick<plan.EndMs-2*60000/sa.Bpm&&!tailHasKicks?plan.TradeMs+4*60000/sa.Bpm:plan.EndMs-2*60000/sa.Bpm;
+                            var refinement=MeasuredKickRefinement.Create(guidedA,guidedB,plan.StartMs,plan.EndMs,plan.IncomingMs,tempo,requiredUntilMs:requiredUntil);
+                            if(refinement!=null&&refinement.SourceEndMs<=Math.Min(b.DurationMs,report.Windows[1].StartMs+report.Windows[1].StepMs*report.Windows[1].Energy.Length)){
+                                elastic=refinement;tempo=refinement.Tempo;plan=plan with{StartMs=refinement.StartMs,IncomingMs=refinement.IncomingMs};verified=true;
+                                pairFit=new(0,0,refinement.Coverage,true,"bounded-measured-kick-refinement");
+                            }
+                        }
+                        if((!verified||!arrangement.Safe||!BassBridgeVerification.Confirmed(plan,guidedB,sa.Bpm,tempo,elastic==null?null:elastic.SourceAtTarget))&&rhythmA!=null&&rhythmB!=null&&arrangement.Candidates is {} options)
                         {
                             var alternative=KickVerifiedPlanSelector.Choose(options,report,rhythmA,rhythmB,sa.Bpm,sb.Bpm,ct);
                             if(alternative!=null)
                             {
                                 plan=alternative.Plan;guidedA=alternative.A;guidedB=alternative.B;pairFit=alternative.Pair;tempo=alternative.Tempo;timingCorrection=alternative.CorrectionMs;
+                                elastic=alternative.TimingMap;
                                 sa=sa with{Bpm=alternative.A.Grid.Bpm,GridMs=RefineEpoch(sa,alternative.A.Grid)};sb=sb with{Bpm=alternative.B.Grid.Bpm,GridMs=RefineEpoch(sb,alternative.B.Grid)};
                                 arrangement=arrangement with{Plan=plan,Safe=true};stemPlan=arrangement;verified=true;
                             }
@@ -199,11 +262,28 @@ internal static partial class RoomMixRenderer
 
                             if(refinement!=null&&refinement.SourceEndMs<=Math.Min(b.DurationMs,report.Windows[1].StartMs+report.Windows[1].StepMs*report.Windows[1].Energy.Length)){elastic=refinement;tempo=refinement.Tempo;}
                         }
+                        if(verified&&guidedA!=null&&guidedB!=null){
+                            var alignment=KickAlignmentProof.Measure(guidedA,guidedB,plan.StartMs,plan.EndMs,plan.IncomingMs,tempo,elastic);
+                            if(!alignment.Aligned){
+                                var lastAlignedKick=guidedA.TimesMs.Where(t=>t<plan.EndMs).DefaultIfEmpty(plan.StartMs).Max();
+                                var supportedTail=false;for(var at=lastAlignedKick+2*60000/sa.Bpm;at+4*60000/sa.Bpm<plan.EndMs;at+=240000/sa.Bpm)if(StemArrangementPlanner.HasKickBed(report.Windows[0],at,sa.Bpm,4)){supportedTail=true;break;}
+                                var until=lastAlignedKick<plan.EndMs-2*60000/sa.Bpm&&!supportedTail?plan.TradeMs+4*60000/sa.Bpm:plan.EndMs-2*60000/sa.Bpm;
+                                var exact=MeasuredKickRefinement.Create(guidedA,guidedB,plan.StartMs,plan.EndMs,plan.IncomingMs,tempo,requiredUntilMs:until);
+                                if(exact!=null&&exact.SourceEndMs<=Math.Min(b.DurationMs,report.Windows[1].StartMs+report.Windows[1].Energy.Length*report.Windows[1].StepMs)){
+                                    elastic=exact;tempo=exact.Tempo;plan=plan with{StartMs=exact.StartMs,IncomingMs=exact.IncomingMs};
+                                    alignment=KickAlignmentProof.Measure(guidedA,guidedB,plan.StartMs,plan.EndMs,plan.IncomingMs,tempo,elastic);
+                                }
+                            }
+                            alignmentProof=alignment;verified=alignment.Aligned;
+                        }
+                        if(verified&&!BassBridgeVerification.Confirmed(plan,guidedB,sa.Bpm,tempo,elastic==null?null:elastic.SourceAtTarget))verified=false;
                         markers=Validate(new(plan.StartMs,plan.TradeMs,plan.EndMs,plan.IncomingMs),a,b,tempo);
                         kickReturnsA=arrangement.KickReturnsA;kickReturnsB=StemArrangementPlanner.KickReturns(report.Windows[1],sb.Bpm,sb.GridMs);
                         requiresReview=!verified||!arrangement.Safe;warnings=plan.Warnings.ToList();
                         if(!verified)warnings.Add($"Direkter Kick-Paarvergleich nicht bestätigt: Versatz {pairFit.OffsetMs:0.#} ms, Drift {pairFit.DriftMs:0.#} ms, Paarwert {pairFit.Correlation:0.00}. Keine automatische Überblendung ohne Prüfung.");
+                        if(alignmentProof is {Aligned:false})warnings.Add($"A/B-Kick-Abgleich nicht bestätigt: {alignmentProof.Checked}/{alignmentProof.Expected} gemeinsame Attacken, größte Abweichung {alignmentProof.MaxErrorMs:0.#} ms.");
                         note=plan.Profile+(elastic!=null?$" · Elastischer Kick-Abgleich mit {elastic.Anchors.Length} Zeitankern · ursprüngliche Drift {elastic.DriftMs:0.#} ms": " · Kick-Paarvergleich "+(verified?"bestätigt":"nicht bestätigt")+$" · Restversatz {pairFit.OffsetMs:0.#} ms / Drift {pairFit.DriftMs:0.#} ms");
+                        if(verified&&(guidedA?.Source=="source-audio"||guidedB?.Source=="source-audio"))note+=" · Kick-Zeitpunkte zusätzlich am Originalaudio bestätigt";
                     }
                     vocalsA=report.Windows[0].Regions();vocalsB=report.Windows[1].Regions();sectionsA=SongStructureMap.Overlay(sectionsA!,StemSectionMap.Analyze(report.Windows[0],sa.Bpm,sa.GridMs,a.DurationMs));sectionsB=SongStructureMap.Overlay(sectionsB!,StemSectionMap.Analyze(report.Windows[1],sb.Bpm,sb.GridMs,b.DurationMs));
                     if(markers.StartMs<report.Windows[0].StartMs-5||markers.EndMs>report.Windows[0].StartMs+report.Windows[0].Energy.Length*report.Windows[0].StepMs+5||markers.IncomingMs<report.Windows[1].StartMs-5||markers.IncomingMs+(markers.EndMs-markers.StartMs)*tempo>report.Windows[1].StartMs+report.Windows[1].Energy.Length*report.Windows[1].StepMs+5)
@@ -211,7 +291,6 @@ internal static partial class RoomMixRenderer
                     var collision=0.0;for(var time=markers.StartMs;time<markers.EndMs;time+=250)if(report.Windows[0].VocalAt(time)&&report.Windows[1].VocalAt(elastic?.SourceAtTarget(time)??(markers.IncomingMs+(time-markers.StartMs)*tempo)))collision+=250;
                     vocalDuck=VocalHandoff.Collisions(report,markers.StartMs,markers.TradeMs,markers.EndMs,markers.IncomingMs,tempo,elastic==null?null:elastic.SourceAtTarget);
                     var ducked=vocalDuck.Sum(r=>r.EndMs-r.StartMs);
-                    if(markers.EndMs-markers.StartMs>128000)vocalDuck=[];
                     if(collision>=750&&(vocalDuck.Length==0||collision-ducked>=750)){requiresReview=true;warnings.Add($"Stem-Voranalyse: {collision/1000:0.#} Sekunden mögliche überlappende Vocals vor der sicheren Stem-Übergabe. Prüfung erforderlich.");}
                     note+=$" · Stem-Voranalyse {report.Device}: {report.ElapsedSeconds:0.#} s · "+(collision>=750?vocalDuck.Length>0?"ausgehende Vocals werden nach Basswechsel gezielt reduziert":"mögliche Vocalüberlagerung – Prüfung nötig":"keine längere gleichzeitige Vocalaktivität erkannt (keine Garantie)");
                 }
@@ -222,6 +301,9 @@ internal static partial class RoomMixRenderer
             if(Math.Abs(tempo-1)>.005)note+=" Tempo von B wird im Übergang angepasst und danach auf Originaltempo zurückgesetzt; Tempowechsel kann hörbar sein.";
             string N(double n)=>n.ToString("0.######",CultureInfo.InvariantCulture);
             var duration=(markers.EndMs-markers.StartMs)/1000;var tradeSeconds=(markers.TradeMs-markers.StartMs)/1000;
+            double? outgoingRelease=manual==null&&plan.OutgoingReleaseMs is {} releaseMs?Math.Clamp(releaseMs,markers.TradeMs,markers.EndMs):null;
+            if(outgoingRelease>markers.TradeMs+60000/sa.Bpm)note+=" Ausgehende Vocalphrase bleibt nach dem Basswechsel bis zur gemessenen Phrasenfreigabe erhalten.";
+            if(plan.BassBridges is {Count:>0})note+=$" · {plan.BassBridges.Count} kurze Bassstütze(n) während belegter Drum-Fills";
             var bassFade=Math.Min(duration,BassTradeDsp.HandoffSeconds(sa.Bpm,smooth));
             note+=smooth?" · Basswechsel über 4 Beats":" · Basswechsel über 1 Beat";
             if(requiresReview&&deferRejectedRender)
@@ -235,32 +317,49 @@ internal static partial class RoomMixRenderer
             // study/keyframe pass. Prepare B separately so measured attacks can
             // be tied to output sample positions before the mix is published.
             var tempoGraph=$"[1:a]{AudioSampleClock.Slice(markers.IncomingMs,markers.IncomingMs+(duration+.1)*1000)}[bfull];";
-            double? renderedAdvance=null;IReadOnlyList<TempoAnchor>? processorAnchors=null;
+            double? renderedAdvance=null;IReadOnlyList<TempoAnchor>? processorAnchors=null;var renderProfile=OfflineTempoProfile.Fine;RenderedBeatCheck? renderProof=null;
             var anchors=elastic?.Anchors.ToList()??new List<TempoAnchor>();
+            var kickTargets=guidedB==null?null:RenderedKickTargets.Create(guidedB,markers.IncomingMs,markers.EndMs-markers.StartMs,tempo,anchors);
             // Stable measured grids need a constant tempo correction, not a
             // new local speed change at each slightly different kick transient.
             // Do not process a stable, already aligned pair just because kick
             // anchors exist: needless time stretching can shift/smear its attacks.
-            if(!OfflineTempoRenderer.NeedsStretch(tempo,duration*1000,elastic!=null)){tempo=1;anchors.Clear();note+=" · Originaltempo beibehalten: Tempoabweichung über den Mix höchstens 2 ms";}
+            if(verified&&guidedA!=null&&guidedB!=null){
+                var unchanged=KickAlignmentProof.Measure(guidedA,guidedB,markers.StartMs,markers.EndMs,markers.IncomingMs,1);
+                if(unchanged.Aligned){tempo=1;elastic=null;anchors.Clear();alignmentProof=unchanged;note+=" · Originalaudio: tatsächliche A/B-Kicks bereits innerhalb 4 ms ausgerichtet";}
+            }
+            if(!OfflineTempoRenderer.NeedsStretch(tempo,duration*1000,elastic!=null)){tempo=1;anchors.Clear();note+=" · Originaltempo beibehalten; keine zusätzliche Zeitdehnung";}
             if(OfflineTempoRenderer.NeedsStretch(tempo,duration*1000,elastic!=null))
             {
                 var data=Environment.GetEnvironmentVariable("CRATEBASE_DATA_DIR")??Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"Cratebase");
                 var executable=await new ManagedRubberBandRuntime(data).EnsureAsync(ct);
                 tempoInput=Path.Combine(directory,Guid.NewGuid().ToString("N")+".tempo.wav");
                 await OfflineTempoRenderer.RenderAsync(ffmpeg,executable,fileB,tempoInput,markers.IncomingMs,(duration+.1)*1000,tempo,anchors,ct);
-                tempoGraph="[2:a]aresample=44100[bfull];";note+=" · Offline-R3-Tempo"+(anchors.Count>=24?" mit gemessenen Kick-Zeitankern":"");
+                tempoGraph="[2:a]aresample=44100[bfull];";note+=" · Offline-Tempo"+(anchors.Count>=24?" mit gemessenen Kick-Zeitankern":"");
                 if(verified&&stemReport!=null&&rhythmA!=null){
-                    var measured=await DirectStretchProof.CheckAsync(ffmpeg,fileB,tempoInput,markers.IncomingMs,markers.EndMs-markers.StartMs,tempo,anchors,sa.Bpm,ct,guidedA?.TimesMs.Where(t=>t>=markers.StartMs&&t<markers.EndMs).Select(t=>t-markers.StartMs).ToArray());
-                    for(var correctionPass=0;correctionPass<2&&!measured.Verified&&measured.ReliableReference&&measured.CheckedKicks>=12;correctionPass++){
-                        processorAnchors=StretchFeedback.Correct(measured,duration*1000,tempo,anchors,processorAnchors);
-                        if(processorAnchors!=null){
-                            await OfflineTempoRenderer.RenderAsync(ffmpeg,executable,fileB,tempoInput,markers.IncomingMs,(duration+.1)*1000,tempo,processorAnchors,ct);
-                            measured=await DirectStretchProof.CheckAsync(ffmpeg,fileB,tempoInput,markers.IncomingMs,markers.EndMs-markers.StartMs,tempo,anchors,sa.Bpm,ct,guidedA?.TimesMs.Where(t=>t>=markers.StartMs&&t<markers.EndMs).Select(t=>t-markers.StartMs).ToArray());
-                            note+=$" · lokale Audio-Nachberechnung {correctionPass+1}";
-                        }else break;
+                    var measured=await DirectStretchProof.CheckAsync(ffmpeg,fileB,tempoInput,markers.IncomingMs,markers.EndMs-markers.StartMs,tempo,anchors,sa.Bpm,ct,kickTargets);
+                    bool WithinBudget(RenderedBeatCheck check)=>check.Verified&&check.MaxLocalErrorMs+(alignmentProof?.MaxErrorMs??0)<=4;
+                    async Task<RenderedBeatCheck> RenderAndCheck(){
+                        await OfflineTempoRenderer.RenderAsync(ffmpeg,executable,fileB,tempoInput,markers.IncomingMs,(duration+.1)*1000,tempo,processorAnchors??anchors,ct,renderProfile);
+                        return await DirectStretchProof.CheckAsync(ffmpeg,fileB,tempoInput,markers.IncomingMs,markers.EndMs-markers.StartMs,tempo,anchors,sa.Bpm,ct,kickTargets);
                     }
+                    for(var profileAttempt=0;profileAttempt<2&&!WithinBudget(measured);profileAttempt++){
+                        if(profileAttempt==1){
+                            // R3 can reshape a transient enough to lose its timing
+                            // certificate. Retry a percussion-focused processor;
+                            // the same per-attack proof still has to pass.
+                            renderProfile=OfflineTempoProfile.Percussive;processorAnchors=null;measured=await RenderAndCheck();
+                        }
+                        for(var correctionPass=0;correctionPass<2&&!WithinBudget(measured)&&measured.ReliableReference&&measured.CheckedKicks>=12;correctionPass++){
+                            processorAnchors=StretchFeedback.Correct(measured,duration*1000,tempo,anchors,processorAnchors);
+                            if(processorAnchors==null)break;
+                            measured=await RenderAndCheck();note+=$" · lokale Audio-Nachberechnung {correctionPass+1}";
+                        }
+                    }
+                    note+=renderProfile==OfflineTempoProfile.Percussive?" · R2-Percussion nach R3-Prüfung":" · R3";
+                    renderProof=measured;
                     if(measured.CheckedKicks>0)note+=$" · Tempoverarbeitung: {measured.CheckedKicks} Attacken geprüft, größte zusätzliche Abweichung {measured.MaxLocalErrorMs:0.#} ms";
-                    if(!measured.Verified){verified=false;requiresReview=true;warnings.Add($"Gerendertes Audio nicht sicher synchron: Versatz {measured.AdvanceMs:0.#} ms, Streuung {measured.SpreadMs:0.#} ms, Ähnlichkeit zum Original {measured.Correlation:P0}, größter lokaler Kick-Versatz {measured.MaxLocalErrorMs:0.#} ms ({measured.CheckedKicks} geprüft).");}
+                    if(!WithinBudget(measured)){verified=false;requiresReview=true;warnings.Add($"Gerendertes Audio nicht sicher synchron: Versatz {measured.AdvanceMs:0.#} ms, Streuung {measured.SpreadMs:0.#} ms, Ähnlichkeit zum Original {measured.Correlation:P0}, größter lokaler Kick-Versatz {measured.MaxLocalErrorMs:0.#} ms ({measured.CheckedKicks} geprüft).");}
                     else{
                         renderedAdvance=measured.AdvanceMs;var advance=measured.AdvanceMs;
                         // Remove processor latency from the rendered signal only.
@@ -291,13 +390,13 @@ internal static partial class RoomMixRenderer
                 $"[blm]atrim=duration={N(duration)},asetpts=PTS-STARTPTS[bl];[bhm]atrim=duration={N(duration)},asetpts=PTS-STARTPTS[bh];"+
                 $"[1:a]{AudioSampleClock.BaseFilter}[bsource];"+BassTradeDsp.Split("bsource","btl","bth")+
                 $"[btl][bth]amix=inputs=2:normalize=0,atrim=start={N(markers.IncomingMs/1000+duration*tempo)}:duration=3,asetpts=PTS-STARTPTS[bridge];"+
-                BassTradeDsp.Blend("al","ah","bl","bh",duration,tradeSeconds,bassFade,"m")+
+                BassTradeDsp.Blend("al","ah","bl","bh",duration,tradeSeconds,bassFade,"m",outgoingRelease is {} release?(release-markers.StartMs)/1000:null,plan.BassBridges?.Select(b=>new BassBridge(b.StartMs-markers.StartMs,b.EndMs-markers.StartMs)).ToArray())+
                 "[p][m][bridge]concat=n=3:v=0:a=1,alimiter=limit=0.98:level=false:latency=true[out]";
             // A preparation may gain better beat/stem evidence later. Audio is identified by
             // the actual graph and markers, not merely the requested source pair.
-            key=Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(key+"|offline-r3-v2|"+graph+"|"+System.Text.Json.JsonSerializer.Serialize(new{Intended=anchors,Processor=processorAnchors}))));
+            key=Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(key+"|offline-verified-v3|"+renderProfile+"|"+graph+"|"+System.Text.Json.JsonSerializer.Serialize(new{Intended=anchors,Processor=processorAnchors}))));
             var output=Path.Combine(directory,key+".flac");var part=output+".part";
-            var info=new RoomMixInfo(key,b.Id,markers,tempo,smooth?"smooth":"short",note,a.Id,sa.GridMs,sb.GridMs,sa.Bpm,sb.Bpm,plan.OverlapBars,plan.Confidence,warnings.ToArray(),vocalsA,vocalsB,requiresReview,verified,kickReturnsA,kickReturnsB,pairFit?.OffsetMs,pairFit?.DriftMs,pairFit?.Correlation,timingCorrection,pairFit?.Method,sectionsA,sectionsB,TimingAnchors:anchors.Count>=24?anchors.ToArray():null,RenderedAdvanceMs:renderedAdvance);
+            var info=new RoomMixInfo(key,b.Id,markers,tempo,smooth?"smooth":"short",note,a.Id,sa.GridMs,sb.GridMs,sa.Bpm,sb.Bpm,plan.OverlapBars,plan.Confidence,warnings.ToArray(),vocalsA,vocalsB,requiresReview,verified,kickReturnsA,kickReturnsB,pairFit?.OffsetMs,pairFit?.DriftMs,pairFit?.Correlation,timingCorrection,pairFit?.Method,sectionsA,sectionsB,TimingAnchors:anchors.Count>=24?anchors.ToArray():null,RenderedAdvanceMs:renderedAdvance,OutgoingReleaseMs:outgoingRelease,TempoProcessor:tempoInput==null?null:renderProfile.ToString(),RenderedMaxKickErrorMs:renderProof?.MaxLocalErrorMs,RenderedCheckedKicks:renderProof?.CheckedKicks,BassBridges:plan.BassBridges?.ToArray(),SourceMaxKickErrorMs:alignmentProof!=null&&double.IsFinite(alignmentProof.MaxErrorMs)?alignmentProof.MaxErrorMs:null,SourceCheckedKicks:alignmentProof?.Checked);
             if(!File.Exists(output))
             {
                 var processInfo=new ProcessStartInfo(ffmpeg){UseShellExecute=false,CreateNoWindow=true,RedirectStandardError=true,RedirectStandardOutput=true};

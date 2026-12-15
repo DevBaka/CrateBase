@@ -3,12 +3,13 @@ using System.Globalization;
 namespace Cratebase.Analysis;
 
 public sealed record TempoAnchor(double SourceMs,double TargetMs);
+public enum OfflineTempoProfile { Fine, Percussive }
 
 /// <summary>Two-pass offline timing, with measured kick anchors when available.</summary>
 public static class OfflineTempoRenderer
 {
     public static bool NeedsStretch(double tempo,double durationMs,bool elastic)=>elastic||Math.Abs(tempo-1)*durationMs>2;
-    public static async Task RenderAsync(string ffmpeg,string executable,string source,string output,double entryMs,double durationMs,double tempo,IReadOnlyList<TempoAnchor>? anchors,CancellationToken ct)
+    public static async Task RenderAsync(string ffmpeg,string executable,string source,string output,double entryMs,double durationMs,double tempo,IReadOnlyList<TempoAnchor>? anchors,CancellationToken ct,OfflineTempoProfile profile=OfflineTempoProfile.Fine)
     {
         if(!double.IsFinite(entryMs)||!double.IsFinite(durationMs)||!double.IsFinite(tempo)||entryMs<0||durationMs<500||tempo is <.94 or >1.06)throw new ArgumentException("Ungültiges Offline-Tempo-Fenster.");
         var input=output+".input.wav";var map=output+".map.txt";
@@ -16,7 +17,9 @@ public static class OfflineTempoRenderer
         try
         {
             await TransitionRenderer.RunAsync(ffmpeg,["-nostdin","-v","error","-y","-i",source,"-af",AudioSampleClock.Slice(entryMs,entryMs+durationMs*tempo),"-ac","2","-ar","44100","-c:a","pcm_f32le",input],ct);
-            var args=new List<string>{"--quiet","--fine","--centre-focus","--tempo",N(tempo)};
+            var args=new List<string>{"--quiet"};
+            args.AddRange(profile==OfflineTempoProfile.Percussive?["--fast","--crisp","6"]:["--fine","--centre-focus"]);
+            args.AddRange(["--tempo",N(tempo)]);
             if(anchors is {Count:>=24})
             {
                 var points=new List<(long Source,long Target)>{(0,0)};

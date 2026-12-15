@@ -114,7 +114,7 @@ public sealed class PlayerTransitionView:StackPanel,IDisposable
         next.Text="B · "+value.NextTitle;
         var editable=!plan.ContinuityFallback&&!waiting&&!saving&&value.Room.PositionMs<plan.Markers.StartMs-5000;
         var active=value.Room.Mix?.Key==plan.Key;
-        state.Text=plan.ContinuityFallback?"KURZER AUSWEICH-FADE · kein langer DJ-Sync":active?(value.Room.PositionMs>=plan.Markers.StartMs?"ÜBERBLENDUNG AKTIV":"ÜBERBLENDUNG FREIGEGEBEN · startet am Mixstart"):
+        state.Text=plan.ContinuityFallback?"PEGELGEFÜHRTE ÜBERBLENDUNG · ohne Beat-Sync":active?(value.Room.PositionMs>=plan.Markers.StartMs?"ÜBERBLENDUNG AKTIV":"ÜBERBLENDUNG FREIGEGEBEN · startet am Mixstart"):
             value.Transition.AwaitingApproval?"NUR VORSCHLAG · GESPERRT · wird nicht automatisch gespielt":"NICHT AKTIV · Vorschlag ist nicht zur Wiedergabe eingeplant";
         state.Foreground=active?Brush.Parse("#33E78C"):Brush.Parse("#FFBF55");a.Opacity=b.Opacity=active?1:.65;
         approve.IsVisible=approveAction!=null&&value.Transition.AwaitingApproval;approve.IsEnabled=editable&&!dirty;
@@ -136,7 +136,7 @@ public sealed class PlayerTransitionView:StackPanel,IDisposable
         b.TimeMap=!dirty?p.TimingAnchors?.Select(anchor=>new WaveformTimePoint((p.Markers.IncomingMs+anchor.SourceMs)/t.DurationB,(p.Markers.IncomingMs+anchor.TargetMs*p.Tempo)/t.DurationB)).ToArray():null;
         a.BarStep=p.BpmA>0?240000/p.BpmA/t.DurationA:0;b.BarStep=p.BpmB>0?240000/p.BpmB/t.DurationB:0;
         a.SnapStep=a.BarStep/4;b.SnapStep=b.BarStep/4;a.GridOrigin=(d.GridAMs??p.GridAMs)/t.DurationA;b.GridOrigin=(d.GridBMs??p.GridBMs)/t.DurationB;
-        a.Markers=[new(d.StartMs/t.DurationA,"Mixstart",0xFF33E78C,editable,"start"),new(d.TradeMs/t.DurationA,"Basswechsel",0xFFFFBF55,editable,"trade"),new(d.EndMs/t.DurationA,"Fade-out",0xFFFF6479,editable,"end")];
+        a.Markers=[new(d.StartMs/t.DurationA,"Mixstart",0xFF33E78C,editable,"start"),new(d.TradeMs/t.DurationA,t.Plan?.ContinuityFallback==true?"Übernahme":"Basswechsel",0xFFFFBF55,editable,"trade"),new(d.EndMs/t.DurationA,"Fade-out",0xFFFF6479,editable,"end")];
         b.Markers=new[]{new WaveformMarker(d.IncomingMs/t.DurationB,"Einstieg B",0xFF33E78C,editable,"incoming")}
             .Concat((p.KickReturnsB??[]).Where(ms=>ms>d.IncomingMs+60000/p.BpmB).Select(ms=>new WaveformMarker(ms/t.DurationB,"Kick zurück",0xFF56C8FF))).ToArray();
         a.Regions=p.SectionsA?.Select(v=>new WaveformRegion(v.StartMs/t.DurationA,v.EndMs/t.DurationA,v.Label,v.Label.Contains("Vocal")?0x556F49D9u:v.Label.Contains("Break")?0x555B7399u:0x3346B98Du)).ToArray()??p.VocalsA?.Select(v=>new WaveformRegion(v.StartMs/t.DurationA,v.EndMs/t.DurationA,"Vocal-Hinweis",0x556F49D9)).ToArray();

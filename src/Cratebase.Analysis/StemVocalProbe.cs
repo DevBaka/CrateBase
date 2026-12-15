@@ -8,6 +8,10 @@ namespace Cratebase.Analysis;
 public sealed record VocalActivity(double StartMs,double EndMs);
 public sealed record StemEnergyWindow(double StartMs,double StepMs,double[][] Energy,double DrumStartMs=0,double DrumStepMs=0,double[]? DrumEnvelope=null,double[]? DrumAttack=null)
 {
+    // Supplemental deterministic source audio is prepared only when separation
+    // loses usable attacks. It is not a cache replacement or invented stem.
+    [System.Text.Json.Serialization.JsonIgnore]
+    public StemEnergyWindow? SourceAudio {get;init;}
     public LocalBeatEstimate? DrumGrid(double bpm,double? fromMs=null,double? toMs=null,double? anchorMs=null)
     {
         if(DrumEnvelope is not {Length:>128 and <=200000} values||!double.IsFinite(DrumStepMs)||DrumStepMs<=0||!double.IsFinite(DrumStartMs)||values.Any(v=>!double.IsFinite(v)||v<0))return null;var max=values.Max();if(max<.0001)return null;

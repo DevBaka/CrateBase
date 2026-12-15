@@ -78,6 +78,10 @@ public sealed partial class WorkspaceWindow
         var vm=_panes[index];var dialog=Dialog("Metadatenfilter · "+(index==0?"Oben":"Unten"),850,540);
         var layout=new Grid {RowDefinitions=new("Auto,*,Auto,Auto"),Margin=new Thickness(18)};
         layout.Children.Add(new TextBlock {Text="Alle Regeln müssen zutreffen (UND). Beispiel: Format = mp3, Bitrate ≥ 320, BPM ≥ 125. Extended und Intro: Ja / Nein. Datum: JJJJ-MM-TT.",TextWrapping=TextWrapping.Wrap});
+        var excludeParts=new CheckBox{Content="Automatische Wiedergabe: Acapella & Instrumental ausschließen",IsChecked=_settings.ExcludeAcapellaInstrumental};
+        var roomRoot=_server?.Collaboration?.DesktopRoomRoot;
+        if(_server?.IsRunning==true&&roomRoot is {} root){var listening=await _server.ReadListeningRoomAsync(root);excludeParts.IsChecked=listening.ShufflePreferences?.ExcludeAcapellaInstrumental!=false;}
+        var intro=new StackPanel{Spacing=6};var explanation=layout.Children[0];layout.Children.RemoveAt(0);intro.Children.Add(explanation);intro.Children.Add(excludeParts);layout.Children.Add(intro);
         var rules=new StackPanel {Spacing=8,Margin=new Thickness(0,14)};
         var editors=new List<Func<MetadataFilter>>();var error=new TextBlock {Foreground=Brushes.Orange,TextWrapping=TextWrapping.Wrap};Grid.SetRow(error,2);layout.Children.Add(error);
         void Add(MetadataFilter initial)
@@ -99,9 +103,13 @@ public sealed partial class WorkspaceWindow
         var scroll=new ScrollViewer {Content=rules};Grid.SetRow(scroll,1);layout.Children.Add(scroll);
         var buttons=Row();Grid.SetRow(buttons,3);
         buttons.Children.Add(Button("+ Regel",()=> {Add(new("genre",MetadataOperator.Contains));return Task.CompletedTask;}));
-        buttons.Children.Add(Button("Anwenden",()=>
+        buttons.Children.Add(Button("Anwenden",async()=>
         {
-            try {vm.SetFilters(editors.Select(read=>read()).ToArray());dialog.Close();}catch(ArgumentException ex){error.Text=ex.Message;}return Task.CompletedTask;
+            try {
+                var filters=editors.Select(read=>read()).ToArray();
+                if(_server?.IsRunning==true&&roomRoot is {} selectedRoom){var listening=await _server.ReadListeningRoomAsync(selectedRoom);await _server.ReadListeningRoomAsync(selectedRoom,new("mode",listening.Revision,Guid.NewGuid(),PlaybackMode:listening.PlaybackMode,ShufflePreferences:(listening.ShufflePreferences??new()) with{ExcludeAcapellaInstrumental=excludeParts.IsChecked==true}));}
+                _settings.ExcludeAcapellaInstrumental=excludeParts.IsChecked==true;_soloPlaybackPool=null;await SaveSettings();vm.SetFilters(filters);dialog.Close();
+            }catch(ArgumentException ex){error.Text=ex.Message;}
         }));
         buttons.Children.Add(Button("Alle Filter löschen",()=> {vm.SetFilters([]);dialog.Close();return Task.CompletedTask;}));
         buttons.Children.Add(Button("Abbrechen",()=> {dialog.Close();return Task.CompletedTask;}));layout.Children.Add(buttons);dialog.Content=layout;await dialog.ShowDialog(this);

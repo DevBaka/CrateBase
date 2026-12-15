@@ -1,5 +1,5 @@
 namespace Cratebase.Analysis;
-public sealed record GuidedKickEvidence(LocalBeatEstimate Grid,double[] TimesMs,int ModelBeats=0,int EligibleBeats=0,int AcceptedBeats=0,int LongestUnsupportedRun=0);
+public sealed record GuidedKickEvidence(LocalBeatEstimate Grid,double[] TimesMs,int ModelBeats=0,int EligibleBeats=0,int AcceptedBeats=0,int LongestUnsupportedRun=0,string Source="stems");
 
 /// <summary>Uses model beats only to locate a narrow kick search region. Timing
 /// is fitted from the separated audio attacks, not quantized model frame times.</summary>
@@ -19,6 +19,10 @@ public static class GuidedKickGrid
         if(local?.Reliable==true){
             var measured=EvidenceFromGuide(window,new(local.Bpm,local.FirstBeatMs,local.DriftMs,local.Coverage,0,false,true),expected,from,to);
             if(measured?.Grid.Reliable==true)return measured;
+        }
+        if(window.SourceAudio is {} original){
+            var source=Evidence(original with{SourceAudio=null},rhythm,expected,from,to);
+            if(source?.Grid.Reliable==true)return source with{Source="source-audio"};
         }
         return model;
     }

@@ -58,7 +58,7 @@ public static class BeatPairAlignment
         var reliable=fits.All(f=>(sameSource||f.Beats>=6)&&f.Score>=(sameSource ? .6 : .25)&&f.Margin>=.06)&&drift<=15;
         return new(offset,drift,fits.Min(f=>f.Score),reliable);
     }
-    public sealed record EventFit(double TimeMs,double OffsetMs,double Correlation,double Margin);
+    public sealed record EventFit(double TimeMs,double OffsetMs,double Correlation,double Margin,double ReferencePower=0);
     public static EventFit[] MeasureEvents(StemEnergyWindow expected,StemEnergyWindow actual,IReadOnlyList<double> times,double bpm,double centre){
         var a=Extract(expected);var b=Extract(actual);if(a==null||b==null||bpm is <40 or >300)return [];
         var beat=60000/bpm;var result=new List<EventFit>();
@@ -67,7 +67,7 @@ public static class BeatPairAlignment
             if(from<a.Start||to>a.Start+(a.Values.Length-1)*a.Step||from+centre-20<b.Start||to+centre+20>b.Start+(b.Values.Length-1)*b.Step)continue;
             double Score(double lag){double dot=0,aa=0,bb=0;for(var t=from;t<to;t+=1){var x=a.At(t);var y=b.At(t+lag);dot+=x*y;aa+=x*x;bb+=y*y;}return aa>1e-8&&bb>1e-8?dot/Math.Sqrt(aa*bb):0;}
             var scores=Enumerable.Range(-20,41).Select(i=>(Lag:centre+i,Score:Score(centre+i))).ToArray();var best=scores.MaxBy(p=>p.Score);
-            var alternative=scores.Where(p=>Math.Abs(p.Lag-best.Lag)>=8).Select(p=>p.Score).DefaultIfEmpty().Max();result.Add(new(at,best.Lag,best.Score,best.Score-alternative));
+            var alternative=scores.Where(p=>Math.Abs(p.Lag-best.Lag)>=8).Select(p=>p.Score).DefaultIfEmpty().Max();double power=0;for(var t=from;t<to;t+=1){var value=a.At(t);power+=value*value;}result.Add(new(at,best.Lag,best.Score,best.Score-alternative,power));
         }
         return result.ToArray();
     }

@@ -55,6 +55,7 @@ public sealed class FfmpegWaveformGenerator(string executable="ffmpeg", int colu
         var carry=-1;
         var group=0;
         long samples=0;
+        const int energyHop=SampleRate/4;var energy=new List<float>();double energySum=0;var energyCount=0;
         float low=0,highLowPass=0,lowPeak=0,midPeak=0,highPeak=0;
         var lowAlpha=(float)(1-Math.Exp(-2*Math.PI*200/SampleRate));
         var highAlpha=(float)(1-Math.Exp(-2*Math.PI*4000/SampleRate));
@@ -62,6 +63,7 @@ public sealed class FfmpegWaveformGenerator(string executable="ffmpeg", int colu
         {
             samples++;
             var sample=value/32768f;
+            energySum+=sample*sample;if(++energyCount==energyHop){energy.Add((float)Math.Sqrt(energySum/energyCount));energySum=0;energyCount=0;}
             low+=lowAlpha*(sample-low); highLowPass+=highAlpha*(sample-highLowPass);
             lowPeak=Math.Max(lowPeak,Math.Abs(low)); midPeak=Math.Max(midPeak,Math.Abs(highLowPass-low)); highPeak=Math.Max(highPeak,Math.Abs(sample-highLowPass));
             if(++group<(columnCount>=10000?64:256)) return;
@@ -88,6 +90,7 @@ public sealed class FfmpegWaveformGenerator(string executable="ffmpeg", int colu
             columns[i]=new(l,m,h); maximum=Math.Max(maximum,Math.Max(l,Math.Max(m,h)));
         }
         for(var i=0;i<count;i++) columns[i]=new(columns[i].Low/maximum,columns[i].Mid/maximum,columns[i].High/maximum);
-        return new() { Columns=columns,Origin=WaveformOrigin.GeneratedRgb,DurationMs=(long)Math.Round(samples*1000.0/SampleRate) };
+        if(energyCount>0)energy.Add((float)Math.Sqrt(energySum/energyCount));
+        return new() { Columns=columns,Origin=WaveformOrigin.GeneratedRgb,LinearScale=maximum,RmsEnvelope=energy,EnergyStepMs=energyHop*1000d/SampleRate,DurationMs=(long)Math.Round(samples*1000.0/SampleRate) };
     }
 }

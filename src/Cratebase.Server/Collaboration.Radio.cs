@@ -19,6 +19,7 @@ public sealed partial class Collaboration
         var bitrate=int.TryParse(context.Request.Query["bitrate"],out var requested)?requested:160;if(!StreamCache.Bitrates.Contains(bitrate))throw new ArgumentException("Ungültige Qualität.");
         if(!await radioListeners.WaitAsync(0,context.RequestAborted)){context.Response.StatusCode=429;return;}
         using var lifetime=CancellationTokenSource.CreateLinkedTokenSource(context.RequestAborted);var ct=lifetime.Token;
+        var presenceConnection=Guid.NewGuid();var presenceClient=Guid.TryParse(context.Request.Query["presence"],out var parsedPresence)?parsedPresence:(Guid?)null;
         try
         {
             async Task<(CollabRoomState State,string Path,RoomAudioContinuation? Continuation)> Source()
@@ -31,6 +32,7 @@ public sealed partial class Collaboration
                 return (response,path,await AudioContinuation(grant,response,ct));
             }
             var initial=await Source();
+            if(presenceClient is {} participant)RadioPresence((grant.RootId,grant.Id,participant),presenceConnection,true);
             if(Guid.TryParse(context.Request.Query["clock"],out var clockId)){
                 foreach(var old in radioClocks.Where(p=>p.Value.CreatedUtc<DateTime.UtcNow.AddMinutes(-10)))radioClocks.TryRemove(old.Key,out _);
                 if(radioClocks.Count<256)radioClocks[(grant.RootId,grant.Id,clockId)]=new(key,initial.State.AudioPositionMs??0,DateTime.UtcNow);
@@ -46,7 +48,21 @@ public sealed partial class Collaboration
             var feed=Task.Run(async()=>{try{await input.CopyToAsync(encoder.StandardInput.BaseStream,ct);}finally{try{encoder.StandardInput.Close();}catch(IOException){}}},ct);
             var updates=Task.Run(async()=>
             {
-                try{while(!ct.IsCancellationRequested){await Task.Delay(400,ct);var next=await Source();input.Update(next.Path,next.State.PositionMs,next.State.ServerUtc,next.State.Playing);Schedule(next);}}
+                try{
+                    DateTime? readFailedSince=null;
+                    while(!ct.IsCancellationRequested){
+                        await Task.Delay(400,ct);
+                        try{var next=await Source();input.Update(next.Path,next.State.PositionMs,next.State.ServerUtc,next.State.Playing);Schedule(next);readFailedSince=null;}
+                        catch(IOException){
+                            // A short metadata/cache read failure must not tear
+                            // down the already flowing audio response. Revoked
+                            // access and replaced room identities still fail
+                            // immediately through their distinct exceptions.
+                            readFailedSince??=DateTime.UtcNow;
+                            if(DateTime.UtcNow-readFailedSince>TimeSpan.FromSeconds(5))throw;
+                        }
+                    }
+                }
                 catch(Exception ex) when(ex is OperationCanceledException or IOException or UnauthorizedAccessException or KeyNotFoundException or InvalidOperationException){lifetime.Cancel();input.Dispose();}
             },ct);
             try
@@ -66,6 +82,6 @@ public sealed partial class Collaboration
             }
         }
         catch(OperationCanceledException){if(!context.Response.HasStarted&&!context.RequestAborted.IsCancellationRequested)context.Response.StatusCode=404;}
-        finally{radioListeners.Release();}
+        finally{if(presenceClient is {} participant)RadioPresence((grant.RootId,grant.Id,participant),presenceConnection,false);radioListeners.Release();}
     }
 }

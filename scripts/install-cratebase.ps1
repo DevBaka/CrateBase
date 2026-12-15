@@ -63,6 +63,16 @@ try{
         $version=Join-Path $Destination ('versions\'+$build+'-'+[Guid]::NewGuid().ToString('N').Substring(0,8));New-Item -ItemType Directory $version|Out-Null
         Get-ChildItem -LiteralPath $app|ForEach-Object{Copy-Item -LiteralPath $_.FullName -Destination $version -Recurse -Force}
         $installed=Join-Path $version 'Cratebase.App.Desktop.exe'
+        # Verify the bundled apphost/runtime and Web server before updating shortcuts.
+        $check=Join-Path ([IO.Path]::GetTempPath()) ('cratebase-installer-startup-'+[Guid]::NewGuid().ToString('N')+'.json')
+        try{
+            $process=Start-Process -FilePath $installed -ArgumentList @('--server-startup-check',('"'+$check+'"')) -WindowStyle Hidden -PassThru
+            if(-not $process.WaitForExit(60000)){Stop-Process -Id $process.Id;throw 'Desktop-Selbsttest hat das Zeitlimit erreicht.'}
+            if(-not(Test-Path -LiteralPath $check)){throw 'Desktop-Selbsttest konnte nicht starten. Laufzeiten oder Programmdateien pruefen.'}
+            $checked=Get-Content -LiteralPath $check -Raw|ConvertFrom-Json
+            if(-not $checked.success -or $checked.status -ne 200){throw 'Desktop-/Web-Selbsttest fehlgeschlagen.'}
+            Write-Host 'Desktop und Web-Server erfolgreich geprueft (HTTP 200).'
+        }finally{if(Test-Path -LiteralPath $check){Remove-Item -LiteralPath $check}}
         Set-Content -LiteralPath (Join-Path $Destination 'start.bat') -Encoding ascii -Value ('@echo off'+"`r`n"+'start "Cratebase" "%~dp0versions\'+(Split-Path $version -Leaf)+'\Cratebase.App.Desktop.exe"')
         @{build=$build;executable=$installed;installedUtc=[DateTime]::UtcNow.ToString('o')}|ConvertTo-Json|Set-Content -LiteralPath (Join-Path $Destination 'cratebase-install.json') -Encoding UTF8
         if(-not $NoShortcuts){$shell=New-Object -ComObject WScript.Shell

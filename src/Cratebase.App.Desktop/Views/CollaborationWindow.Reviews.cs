@@ -122,7 +122,14 @@ public sealed partial class CollaborationWindow
         await SelectReview(source);status.Text=publish?"Review und gewählte Tags veröffentlicht.":"Persönliche Bewertung lokal gespeichert; nicht veröffentlicht.";
     }
     private async Task RefreshFeed(){if(peer==null)return;activityList.ItemsSource=await client.FeedAsync(peer,Token);}
-    private void ShowReviews()=>workspaceTabs.SelectedItem=workspaceTabs.Items.Cast<TabItem>().Single(t=>t.Header?.ToString()=="Reviews & Feed");
+    private void ShowReviews()
+    {
+        if(communityWindow==null){communityWindow=new Window{Title="Cratebase · Community · Reviews & Feed",Width=960,Height=760,MinWidth=650,MinHeight=500,WindowStartupLocation=WindowStartupLocation.CenterOwner,Content=BuildReviews()};
+            // Keep the existing review controls and drafts when closing/reopening this workspace.
+            communityWindow.Closing+=(_,e)=>{if(!lifetime.IsCancellationRequested){e.Cancel=true;communityWindow.Hide();}};
+        }
+        communityWindow.Show(this);communityWindow.Activate();
+    }
     private void ResetPersonalView()
     {suppress=true;try{tagView.SelectedIndex=0;personalListFilter.SelectedItem=null;reviewSource=null;activityList.ItemsSource=null;rawRows.Clear();}finally{suppress=false;}}
     private async Task ChooseDownloadFolder()

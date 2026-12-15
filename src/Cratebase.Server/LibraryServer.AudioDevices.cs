@@ -24,7 +24,8 @@ public sealed partial class LibraryServer
     private void RegisterOutput(AudioDeviceRegistration input)
     {
         if(string.IsNullOrWhiteSpace(input.Id)||input.Id.Length>100||string.IsNullOrWhiteSpace(input.Name)||input.Name.Length>80||input.Kind is not("android" or "browser" or "desktop")||!double.IsFinite(input.Volume)||input.Volume is <0 or >100)throw new ArgumentException("Ungültiges Audiogerät.");
-        lock(outputGate){if(!outputs.TryGetValue(input.Id,out var device)){if(outputs.Count>=64)throw new ArgumentException("Zu viele Audiogeräte.");outputs[input.Id]=device=new(){Device=new(input.Id,input.Name,input.Kind,input.Volume,true)};}device.Device=device.Device with{Name=input.Name,Volume=input.Volume};device.Seen=DateTime.UtcNow;}
+        lock(outputGate){if(!outputs.TryGetValue(input.Id,out var device)){if(outputs.Count>=64)throw new ArgumentException("Zu viele Audiogeräte.");outputs[input.Id]=device=new(){Device=new(input.Id,input.Name,input.Kind,input.Volume,true)};}device.Device=device.Device with{Name=input.Name,Volume=input.Volume};device.Seen=DateTime.UtcNow;
+            if(device.DesiredVolume is {} desired&&Math.Abs(desired-input.Volume)<.5)device.DesiredVolume=null;}
     }
     public async Task<AudioDeviceState> RegisterAudioDeviceAsync(AudioDeviceRegistration input,CancellationToken ct=default){if(input.Kind=="desktop"||input.Id=="desktop")throw new ArgumentException("Reserviertes Gerät.");RegisterOutput(input);return await ReadAudioDevicesAsync(input.Id,ct);}
     public async Task<AudioDeviceState> SelectAudioDeviceAsync(AudioDeviceSelection input,CancellationToken ct=default)

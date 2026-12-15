@@ -1,6 +1,6 @@
 namespace Cratebase.Analysis;
 public sealed record TimingResidual(double TimeMs,double DelayMs);
-public sealed record RenderedBeatCheck(double AdvanceMs,double ResidualMs,double SpreadMs,double Correlation,bool Verified,double MaxLocalErrorMs=0,int CheckedKicks=0,bool ReliableReference=false,TimingResidual[]? Events=null);
+public sealed record RenderedBeatCheck(double AdvanceMs,double ResidualMs,double SpreadMs,double Correlation,bool Verified,double MaxLocalErrorMs=0,int CheckedKicks=0,bool ReliableReference=false,TimingResidual[]? Events=null,BeatPairAlignment.EventFit[]? Audit=null);
 /// <summary>Checks rendered B against the same source B on its intended output timeline.
 /// The independent A/B beat proof must already have passed before this stage.</summary>
 public static class RenderedBeatProbe
@@ -17,19 +17,26 @@ public static class RenderedBeatProbe
   var verified=reliable&&fit.DriftMs<=4;
   var advance=Math.Abs(fit.OffsetMs)>2?fit.OffsetMs:0;
   if(kickTargets is {Count:>=12}){
-      var measured=BeatPairAlignment.MeasureEvents(reference,renderedB,kickTargets,bpm,fit.OffsetMs);
-      var events=measured.Where(e=>e.Correlation>=.7&&e.Margin>=.04).ToArray();
-      var maximum=events.Select(e=>Math.Abs(e.OffsetMs-advance)).DefaultIfEmpty(99).Max();
+      var audit=BeatPairAlignment.MeasureEvents(reference,renderedB,kickTargets,bpm,fit.OffsetMs);
+      var referencePower=audit.Select(e=>e.ReferencePower).Order().DefaultIfEmpty().ElementAt((int)(Math.Max(0,audit.Length-1)*.8));
+      // An intentionally drumless part of B has no kick to time against A.
+      // Only omit effectively silent reference attacks (below -30 dB power).
+      var measured=audit.Where(e=>e.ReferencePower>=Math.Max(1e-12,referencePower*.001)).ToArray();
+      var strong=measured.Count(e=>e.Correlation>=.7&&e.Margin>=.04);
+      var events=measured.Where(e=>e.Correlation>=.45&&e.Margin>=.025).ToArray();
+      var maximum=measured.Select(e=>Math.Abs(e.OffsetMs-advance)).DefaultIfEmpty(99).Max();
       // Tempo processing can change the long-window bass/timbre correlation while
       // every individual attack remains aligned. Accept that independent timing
-      // certificate only when ALL measurable kicks agree across the whole mix;
-      // at least 95% must additionally have a unique, strong local match.
-      var perAttackProof=events.Length>=24&&events.Length>=measured.Length*.95&&events.Length>=kickTargets.Count*.9&&
-          measured.All(e=>e.Correlation>=.4&&Math.Abs(e.OffsetMs-advance)<=4)&&
-          events.Max(e=>e.TimeMs)-events.Min(e=>e.TimeMs)>=length*.8&&maximum<=4&&fit.DriftMs<=15&&fit.Correlation>=.25&&Math.Abs(fit.OffsetMs)<=90;
-      if(perAttackProof){reliable=true;verified=true;}
+      // certificate only when ALL audible reference attacks have a unique
+      // local match, most match strongly, and they cover the whole mix.
+      var perAttackReference=events.Length>=24&&events.Length==measured.Length&&strong>=measured.Length*.75&&measured.Length>=kickTargets.Count*.6&&
+          measured.All(e=>Math.Abs(e.OffsetMs-advance)<=20)&&
+          events.Max(e=>e.TimeMs)-events.Min(e=>e.TimeMs)>=length*.8&&maximum<=20&&fit.DriftMs<=15&&fit.Correlation>=.25&&Math.Abs(fit.OffsetMs)<=90;
+      // Matching source identity permits bounded processor correction. It does
+      // not certify sync: re-render and measure again before releasing audio.
+      if(perAttackReference){reliable=true;verified=maximum<=4;}
       verified=verified&&events.Length>=12&&maximum<=4;
-      return new(advance,fit.OffsetMs-advance,fit.DriftMs,fit.Correlation,verified,maximum,events.Length,reliable,events.Select(e=>new TimingResidual(e.TimeMs,e.OffsetMs)).ToArray());
+      return new(advance,fit.OffsetMs-advance,fit.DriftMs,fit.Correlation,verified,maximum,events.Length,reliable,events.Select(e=>new TimingResidual(e.TimeMs,e.OffsetMs)).ToArray(),audit);
   }
   return new(advance,fit.OffsetMs-advance,fit.DriftMs,fit.Correlation,verified,ReliableReference:reliable);
  }

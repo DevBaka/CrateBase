@@ -26,6 +26,15 @@ public sealed partial class Collaboration
         Track? next=null;
         if(room.Queue[room.Index+1].Id!=entry.Id)next=await ListeningTrack(room.Queue[room.Index+1].TrackId,grant,scope,ct);
         else next=await ContinueRoomAsync(room,grant,ct,true);
+        // A failed sync check is not a request to change musical style. Keep
+        // the intended same-family successor for the audible fallback rather
+        // than wandering into another genre after rejecting its DJ mix.
+        if(next!=null&&entry.Automatic&&RadioSelectionPolicy.GenrePriority(current,rejected)==0&&RadioSelectionPolicy.GenrePriority(current,next)>0){
+            if(!room.Queue.Take(room.Index+1).Any(e=>e.TrackId==next.Id))room.Source.Played.Remove(next.Id);
+            var oldIndex=room.Queue.FindIndex(e=>e.Id==entry.Id);
+            if(oldIndex>room.Index+1){room.Queue.RemoveAt(oldIndex);room.Queue.Insert(room.Index+1,entry);room.Revision++;}
+            room.MixSelectionNote="DJ-Automatik: kein weiterer passender Kandidat desselben Genres; beabsichtigter Nachfolger bleibt für die pegelgeführte Überblendung erhalten.";return;
+        }
         if(next==null){if(unreadable){room.Queue.RemoveAll(e=>e.Id==entry.Id);room.MixJob=null;room.MixKey=null;room.ContinuityEntry=null;room.Revision++;}room.MixSelectionNote="DJ-Automatik: kein weiterer passender Kandidat in der gewählten Quelle und den Filtern. Vorschlag muss geprüft werden.";return;}
         if(entry.Automatic||unreadable)room.Queue.RemoveAll(e=>e.Id==entry.Id);
         else if(room.Queue[room.Index+1].Id==entry.Id){room.Queue.RemoveAt(room.Index+1);room.Queue.Add(entry);}

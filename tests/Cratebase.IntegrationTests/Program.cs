@@ -9,6 +9,26 @@ using Cratebase.Import;
 using Cratebase.Scanning;
 using Cratebase.Tagging;
 if(args.Contains("--visualizer-ui-checks")){VisualizerUiChecks.Run();return;}
+if(args.Contains("--default-radio-source-checks")){await CollabWebChecks.RunAsync(defaultRadio:true);return;}
+if(args.Contains("--radio-source-selection-checks")){await CollabWebChecks.RunAsync(radioSelection:true);return;}
+if(args.Contains("--radio-transient-checks")){await CollabWebChecks.RunAsync(radioTransient:true);return;}
+if(args.Contains("--radio-selection-checks")){RadioSelectionChecks.Run();return;}
+if(args.Contains("--source-cycle-audio-checks")){await CollabWebChecks.RunAsync(sourceCycleAudio:true);return;}
+if(args.Contains("--source-cycle-checks")){await CollabWebChecks.RunAsync(sourceCycle:true);return;}
+if(args.Contains("--host-transient-checks")){await CollabWebChecks.RunAsync(hostTransient:true);return;}
+if(args.Contains("--continuity-build-audio-checks")){await AutonomousContinuityChecks.RunAsync(build:true);return;}
+if(args.Contains("--continuity-fade-checks")){ContinuityFadeChecks.Run();return;}
+if(args.Length==2&&args[0]=="--real-continuity-check"){
+ var rows=JsonDocument.Parse(await File.ReadAllTextAsync(args[1])).RootElement;var ar=rows.EnumerateArray().Single(r=>r.GetProperty("id").GetInt64()==12547);var br=rows.EnumerateArray().Single(r=>r.GetProperty("id").GetInt64()==12471);
+ var dir=Path.GetFullPath("artifacts/dec11-real-continuity");Directory.CreateDirectory(dir);
+ var result=await Cratebase.Server.RoomMixRenderer.PrepareContinuity(new string('F',64),dir,ar.GetProperty("file").GetString()!,br.GetProperty("file").GetString()!,new(){Id=12547,DurationMs=ar.GetProperty("durationMs").GetInt32()},new(){Id=12471,DurationMs=br.GetProperty("durationMs").GetInt32()},new Cratebase.Server.ServerSettings().FfmpegPath,default);
+ await File.WriteAllTextAsync(Path.Combine(dir,"plan.json"),JsonSerializer.Serialize(result.Info));Console.WriteLine(JsonSerializer.Serialize(new{result.Info.Markers,result.Info.Note,result.File}));return;
+}
+if(args.Contains("--measured-kick-refinement-checks")){MeasuredKickRefinementChecks.Run();return;}
+if(args.Length==2&&args[0]=="--diagnose-kick-support"){await KickSupportDiagnostic.RunAsync(args[1]);return;}
+if(args.Length is 3 or 4&&args[0]=="--diagnose-arrangement"){ArrangementDiagnostic.Run(args[1],args[2],args.Length==4);return;}
+if(args.Length==2&&args[0]=="--diagnose-structure-debug"){ArrangementDiagnostic.RunDebug(args[1]);return;}
+if(args.Length==2&&args[0]=="--audit-kick-candidates"){TransitionCandidateAudit.Run(args[1]);return;}
 if(args.Contains("--playback-resume-checks")){await CollabWebChecks.RunAsync(resume:true);return;}
 if(args.Contains("--late-mix-room-checks")){await CollabWebChecks.RunAsync(lateMix:true);return;}
 if(args.Length is 1 or 2&&args[0]=="--prepared-mix-scheduling-checks"){PreparedMixSchedulingChecks.Run(args.Length==2?args[1]:null);return;}
@@ -31,14 +51,17 @@ if(args.Length==3&&args[0]=="--pair-evidence-check"){
  var af=rows[0].GetProperty("file").GetString()!;var bf=rows[1].GetProperty("file").GetString()!;var m=pp.Markers;var be=m.IncomingMs+(m.EndMs-m.StartMs)*pp.Tempo;
  var stem=await new Cratebase.Analysis.StemVocalProbe(analysisHome,probeFfmpeg).AnalyzeAsync(af,bf,m.StartMs,m.EndMs,m.IncomingMs,be,default);var rhythmProbe=new Cratebase.Analysis.TrackRhythmProbe(analysisHome,probeFfmpeg);var ar=await rhythmProbe.AnalyzeAsync(af,default);var br=await rhythmProbe.AnalyzeAsync(bf,default);
  var ag=Cratebase.Analysis.GuidedKickGrid.Evidence(stem.Windows[0],ar,pp.BpmA,m.StartMs,m.EndMs);var bg=Cratebase.Analysis.GuidedKickGrid.Evidence(stem.Windows[1],br,pp.BpmB,m.IncomingMs,be);
- Console.WriteLine(JsonSerializer.Serialize(new{modelA=ar.Fit(m.StartMs,m.EndMs,pp.BpmA),modelB=br.Fit(m.IncomingMs,be,pp.BpmB),audioA=stem.Windows[0].DrumGrid(pp.BpmA,m.StartMs,m.EndMs),audioB=stem.Windows[1].DrumGrid(pp.BpmB,m.IncomingMs,be),guidedA=ag,guidedB=bg}));return;
+ string? refineReason=null;var refinement=ag==null||bg==null?null:Cratebase.Analysis.MeasuredKickRefinement.Create(ag,bg,m.StartMs,m.EndMs,m.IncomingMs,pp.Tempo,reason=>refineReason=reason,requiredUntilMs:m.TradeMs+4*60000/pp.BpmA);
+ Console.WriteLine(JsonSerializer.Serialize(new{refineReason,refinement,modelA=ar.Fit(m.StartMs,m.EndMs,pp.BpmA),modelB=br.Fit(m.IncomingMs,be,pp.BpmB),audioA=stem.Windows[0].DrumGrid(pp.BpmA,m.StartMs,m.EndMs),audioB=stem.Windows[1].DrumGrid(pp.BpmB,m.IncomingMs,be),guidedA=ag,guidedB=bg}));return;
 }
-if(args.Length is 4 or 5&&args[0]=="--direct-stretch-proof"){
+if(args.Length is 4 or 5&&args[0] is "--direct-stretch-proof" or "--correct-stretch-proof" or "--audit-rendered-audio"){
  var p=JsonSerializer.Deserialize<Cratebase.Server.RoomMixInfo>(await File.ReadAllTextAsync(args[1]))!;var analysisHome=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"Cratebase");var ffmpeg=new Cratebase.Server.ServerSettings().FfmpegPath;var rubber=await new Cratebase.Analysis.ManagedRubberBandRuntime(analysisHome).EnsureAsync(default);
- var temp=Path.Combine(args[3],"direct-proof.wav");Directory.CreateDirectory(args[3]);var length=p.Markers.EndMs-p.Markers.StartMs;await Cratebase.Analysis.OfflineTempoRenderer.RenderAsync(ffmpeg,rubber,args[2],temp,p.Markers.IncomingMs,length+100,p.Tempo,p.TimingAnchors,default);
+ var temp=args[0]=="--audit-rendered-audio"?args[3]:Path.Combine(args[3],"direct-proof.wav");if(args[0]!="--audit-rendered-audio")Directory.CreateDirectory(args[3]);var length=p.Markers.EndMs-p.Markers.StartMs;if(args[0]!="--audit-rendered-audio")await Cratebase.Analysis.OfflineTempoRenderer.RenderAsync(ffmpeg,rubber,args[2],temp,p.Markers.IncomingMs,length+100,p.Tempo,p.TimingAnchors,default);
  double[]? targets=null;
  if(args.Length==5){var m=p.Markers;var stem=await new Cratebase.Analysis.StemVocalProbe(analysisHome,ffmpeg).AnalyzeAsync(args[4],args[2],m.StartMs,m.EndMs,m.IncomingMs,m.IncomingMs+length*p.Tempo,default);var rhythm=await new Cratebase.Analysis.TrackRhythmProbe(analysisHome,ffmpeg).AnalyzeAsync(args[4],default);targets=Cratebase.Analysis.GuidedKickGrid.Evidence(stem.Windows[0],rhythm,p.BpmA,m.StartMs,m.EndMs)?.TimesMs.Where(t=>t>=m.StartMs&&t<m.EndMs).Select(t=>t-m.StartMs).ToArray();}
- var check=await Cratebase.Analysis.DirectStretchProof.CheckAsync(ffmpeg,args[2],temp,p.Markers.IncomingMs,length,p.Tempo,p.TimingAnchors??[],p.BpmA,default,targets);Console.WriteLine(JsonSerializer.Serialize(check));return;
+ var check=await Cratebase.Analysis.DirectStretchProof.CheckAsync(ffmpeg,args[2],temp,p.Markers.IncomingMs,length,p.Tempo,p.TimingAnchors??[],p.BpmA,default,targets);
+ if(args[0]=="--correct-stretch-proof"){Cratebase.Analysis.TempoAnchor[]? previous=null;for(var n=0;n<2&&!check.Verified&&check.ReliableReference;n++){previous=Cratebase.Analysis.StretchFeedback.Correct(check,length,p.Tempo,p.TimingAnchors??[],previous);if(previous==null)break;await Cratebase.Analysis.OfflineTempoRenderer.RenderAsync(ffmpeg,rubber,args[2],temp,p.Markers.IncomingMs,length+100,p.Tempo,previous,default);check=await Cratebase.Analysis.DirectStretchProof.CheckAsync(ffmpeg,args[2],temp,p.Markers.IncomingMs,length,p.Tempo,p.TimingAnchors??[],p.BpmA,default,targets);}}
+ Console.WriteLine(JsonSerializer.Serialize(check));return;
 }
 if(args.Contains("--audio-sample-clock-checks")){await AudioSampleClockChecks.RunAsync();return;}
 if(args.Contains("--rendered-source-proof-checks")){RenderedSourceProofChecks.Run();return;}
@@ -48,7 +71,9 @@ if(args.Length==2&&args[0]=="--read-bpm-repairs"){
  foreach(var row in rows){var path=row["file"]!.GetValue<string>();row["corrected"]=reader.Read(path)?.Bpm;}Console.WriteLine(JsonSerializer.Serialize(rows));return;
 }
 if(args.Length is 2 or 3&&args[0]=="--real-radio-sequence"){await CollabWebChecks.RunAsync(realSequenceManifest:args[1],realSequenceGroup:args.Length==3?args[2]:"House");return;}
-if(args.Length==2&&args[0]=="--real-radio-preparation"){await CollabWebChecks.RunAsync(realSequenceManifest:args[1],realSequencePrepareOnly:true);return;}
+if(args.Length==2&&args[0]=="--real-continuity-handoff"){await CollabWebChecks.RunAsync(realSequenceManifest:args[1],realSequenceSingle:true,realSequenceContinuity:true);return;}
+if(args.Length==2&&args[0]=="--real-radio-handoff"){await CollabWebChecks.RunAsync(realSequenceManifest:args[1],realSequenceSingle:true);return;}
+if(args.Length is 2 or 3&&args[0]=="--real-radio-preparation"){await CollabWebChecks.RunAsync(realSequenceManifest:args[1],realSequenceGroup:args.Length==3?args[2]:"House",realSequencePrepareOnly:true);return;}
 if(args.Contains("--autonomous-continuity-checks")){await AutonomousContinuityChecks.RunAsync();return;}
 if(args.Contains("--elastic-tempo-audio-checks")){await OfflineTempoChecks.RunAsync(true,35);return;}
 if(args.Contains("--elastic-kick-checks")){ElasticKickChecks.Run();return;}
@@ -138,16 +163,17 @@ if(args.Contains("--live-dj-ui-checks")){LiveDjUiChecks.Run();return;}
 if(args.Contains("--stem-arrangement-checks")){StemArrangementChecks.Run();return;}
 if(args.Contains("--beat-pair-checks")){BeatPairChecks.Run();return;}
 if(args.Contains("--automix-dsp-checks")){await AutomixDspChecks.RunAsync();return;}
-if(args.Length is >=4 and <=6&&args[0]=="--automix-pair-check"){await AutomixDspChecks.PairAsync(args[1],args[2],args[3],args.Length==4||args[4]!="nostems",args.Length==6?double.Parse(args[5],System.Globalization.CultureInfo.InvariantCulture):142);return;}
+if(args.Length is >=4 and <=7&&args[0]=="--automix-pair-check"){await AutomixDspChecks.PairAsync(args[1],args[2],args[3],args.Length==4||args[4]!="nostems",args.Length>=6?double.Parse(args[5],System.Globalization.CultureInfo.InvariantCulture):142,args.Length==7?int.Parse(args[6],System.Globalization.CultureInfo.InvariantCulture):0);return;}
 if(args.Length is 2 or 3&&args[0]=="--stem-probe-check"){await StemProbeChecks.RunAsync(args[1],args.Length==3?double.Parse(args[2],System.Globalization.CultureInfo.InvariantCulture):12);return;}
 if(args.Contains("--recorder-checks")) { RecorderChecks.Run(); return; }
 if(args.Contains("--recent-history-checks")){RecentHistoryChecks.Run();return;}
 if(args.Contains("--history-checks")){await HistoryAnalysisChecks.RunAsync();return;}
 if(args.Contains("--history-library-checks")){HistorySessionChecks.Run();return;}
-if(args.Contains("--collab-web-checks")||args.Contains("--serve-web-fixture")){await CollabWebChecks.RunAsync(args.Contains("--serve-web-fixture"));return;}
+if(args.Contains("--collab-web-checks")||args.Contains("--serve-web-fixture")){await CollabWebChecks.RunAsync(serve:args.Contains("--serve-web-fixture"));return;}
 if(args.Contains("--collaboration-checks")){await CollaborationChecks.RunAsync();return;}
 if(args.Contains("--collaboration-audio-checks")){await CollaborationChecks.RunAsync(true);return;}
 if(args.Contains("--collaboration-ui-checks")){CollaborationUiChecks.Run();return;}
+if(args.Contains("--github-update-checks")){await GitHubUpdateChecks.RunAsync();return;}
 if(args.Contains("--collaboration-sync-checks")){await CollabSyncChecks.RunAsync();return;}
 if(args.Contains("--collaboration-internet-checks")){await CollabInternetChecks.RunAsync(args.Contains("--relay-only"));return;}
 if(args.Contains("--collaboration-access-checks")){await CollabAccessChecks.RunAsync();return;}

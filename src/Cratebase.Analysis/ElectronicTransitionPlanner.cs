@@ -3,7 +3,9 @@ using Cratebase.Core.Models;
 namespace Cratebase.Analysis;
 
 public sealed record ElectronicMixPlan(double StartMs,double TradeMs,double EndMs,double IncomingMs,
-    int OverlapBars,double Confidence,string Profile,IReadOnlyList<string> Warnings);
+    int OverlapBars,double Confidence,string Profile,IReadOnlyList<string> Warnings,double? OutgoingReleaseMs=null,IReadOnlyList<BassBridge>? BassBridges=null);
+/// <summary>Temporary B bass ownership during a short measured A fill, on A's source clock.</summary>
+public sealed record BassBridge(double StartMs,double EndMs);
 
 /// <summary>Arrangement-aware planning. Mid-band density is a conflict warning, never a claimed vocal detector.</summary>
 public static class ElectronicTransitionPlanner
