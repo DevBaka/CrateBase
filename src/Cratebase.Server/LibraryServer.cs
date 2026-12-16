@@ -30,8 +30,12 @@ public sealed partial class LibraryServer(ITrackRepository tracks, ILibraryRootR
 
     public async Task StartAsync(ServerSettings settings, CancellationToken ct = default)
     {
+        await nativeStartupGate.WaitAsync(ct);try{await StartCoreAsync(settings,ct);}finally{nativeStartupGate.Release();}
+    }
+    private async Task StartCoreAsync(ServerSettings settings,CancellationToken ct,bool clientRuntime=false)
+    {
         if (IsRunning) throw new InvalidOperationException("Server läuft bereits. Vor dem Ändern anhalten.");
-        if (settings.Port is < 1024 or > 65535 || settings.AccessKey.Length < 32 || settings.CacheMegabytes is < 64 or > 65536)
+        if ((settings.Port is < 1024 or > 65535)&&!(clientRuntime&&settings.Port==0) || settings.AccessKey.Length < 32 || settings.CacheMegabytes is < 64 or > 65536)
             throw new ArgumentException("Port 1024–65535, Schlüssel mindestens 32 Zeichen und Cache 64–65536 MB erforderlich.");
         if(settings.WebEnabled&&Collaboration==null)throw new ArgumentException("WebUI benötigt die Collab-Zustandsverwaltung.");
         if(settings.WebEnabled&&(settings.WebBehindLocalHttpsProxy||!string.IsNullOrWhiteSpace(settings.WebPublicAddress)))CollabWebHost.Link(settings.WebPublicAddress,"validation",settings.WebAllowHttp&&!settings.WebBehindLocalHttpsProxy);
@@ -220,7 +224,7 @@ public sealed partial class LibraryServer(ITrackRepository tracks, ILibraryRootR
             var file = new FileStream(compressed, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete, 65536, true);
             return Results.File(file, "audio/mpeg", enableRangeProcessing: true);
         });
-        try { await app.StartAsync(ct); _app = app;StartHostPlayback(settings); activeSettings=settings;Address = $"{(string.IsNullOrWhiteSpace(settings.CertificatePath) ? "http" : "https")}://{(settings.AllowLan ? "[::]" : "127.0.0.1")}:{settings.Port}"; }
+        try { await app.StartAsync(ct);if(settings.Port==0)settings.Port=new Uri(app.Urls.First()).Port; _app = app;StartHostPlayback(settings); activeSettings=settings;Address = $"{(string.IsNullOrWhiteSpace(settings.CertificatePath) ? "http" : "https")}://{(settings.AllowLan ? "[::]" : "127.0.0.1")}:{settings.Port}"; }
         catch { await app.DisposeAsync(); throw; }
         if(Collaboration!=null&&(await Collaboration.ReadAsync(ct)).Relay is {Enabled:true} savedRelay)
             try{await ConfigureRelayAsync(savedRelay,ct);}catch(ArgumentException){RelayAddress="Ungültige gespeicherte Relay-Einstellungen";}

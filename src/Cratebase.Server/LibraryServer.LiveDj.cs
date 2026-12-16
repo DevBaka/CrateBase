@@ -34,13 +34,13 @@ public sealed partial class LibraryServer
     public async Task QueueLiveTracksAsync(long root,IReadOnlyList<long> ids,Cratebase.Core.Models.TrackQuery source,CancellationToken ct=default)
     {
         if(ids.Count>20)throw new ArgumentException("Höchstens 20 Vorschläge auf einmal einreihen.");
-        var settings=activeSettings??throw new InvalidOperationException("Server starten.");
+        await EnsureNativeClientAsync(ct);var settings=activeSettings!;
         foreach(var id in ids.Distinct())if(!await query.MatchesAsync(source,id,ct))throw new ArgumentException("Vorschlag entspricht nicht mehr der gewählten Quelle/den Filtern.");
         await Collaboration!.QueueLiveSelectionAsync(root,ids,_cache,settings,ct);
     }
     public async Task StartLiveSourceAsync(long root,long track,Cratebase.Core.Models.TrackQuery query,string style,CancellationToken ct=default,string mode="dj",long? resolvedFromId=null)
     {
-        var settings=activeSettings??throw new InvalidOperationException("Server starten.");
+        await EnsureNativeClientAsync(ct);var settings=activeSettings!;
         if(style is not("genre" or "short" or "smooth"))throw new ArgumentException("Ungültiger Automix-Stil.");
         // An explicit play must interrupt the old pair before changing its settings.
         // Otherwise the audible-mix edit guard rejects the click before it can play.

@@ -27,6 +27,13 @@ internal static class GitHubUpdateChecks
   var updater=new GitHubUpdates(client);var found=await updater.CheckAsync(default);Check(found?.Build==build,"Published Windows release is selected from GitHub metadata");
   Check(GitHubUpdates.Newer(build,"20261214-190000")&&!GitHubUpdates.Newer(build,build)&&!GitHubUpdates.Newer(build,"20261216-190000"),"Equal or older builds never become automatic update offers");
   var package=await updater.DownloadAsync(found!,Path.Combine(directory,"download"),null,default);Check(File.Exists(Path.Combine(package,"installer.bat")),"Verified download extracts the installer without executing it");
+  using(var friendlyDoc=JsonDocument.Parse(json.Replace("Cratebase-Windows-"+build+".zip","CrateBase.v0.3.0.zip")))
+  {
+   var friendly=GitHubUpdates.Parse(friendlyDoc.RootElement)!;Check(!friendly.BuildKnown&&friendly.Tag=="v0.3.0","Version-named release ZIPs are recognized without inventing their internal build timestamp");
+   var friendlyPackage=await updater.DownloadAsync(friendly,Path.Combine(directory,"friendly-download"),null,default);
+   Check(GitHubUpdates.ReadBuild(Path.Combine(friendlyPackage,"payload","desktop"))==build,"Version-named ZIP still verifies its digest and matching internal build metadata");
+  }
+  using(var mislabeled=JsonDocument.Parse(json.Replace("Cratebase-Windows-"+build+".zip","CrateBase.v9.9.9.zip")))Check(GitHubUpdates.Parse(mislabeled.RootElement)==null,"Version-named ZIP must match its release tag");
   await Refuses(()=>updater.DownloadAsync(found! with{Sha256=new string('0',64)},Path.Combine(directory,"bad-hash"),null,default),"Corrupted update bytes are refused before extraction");
   using var noReleaseClient=new HttpClient(new Handler(_=>new(HttpStatusCode.NotFound)));Check(await new GitHubUpdates(noReleaseClient).CheckAsync(default)==null,"Repository without a published release is handled normally");
   using var limited=new HttpClient(new Handler(_=>new(HttpStatusCode.Forbidden)));await Refuses(async()=>{await new GitHubUpdates(limited).CheckAsync(default);},"GitHub rate limits are reported without offering a package");
@@ -45,6 +52,12 @@ internal static class GitHubUpdateChecks
   metadataCalls=0;Check((await mainUpdater.CheckMainAsync(sha,default)).Current&&metadataCalls==1,"Matching installed SHA is current without downloading release metadata");
   using var pendingClient=new HttpClient(new Handler(request=>request.RequestUri!.AbsolutePath.EndsWith("/commits/main")?new(HttpStatusCode.OK){Content=new StringContent(JsonSerializer.Serialize(new{sha,commit=new{message="Building"}}))}:new(HttpStatusCode.NotFound)));
   Check(await new GitHubUpdates(pendingClient).CheckMainAsync(null,default) is {Current:false,Package:null},"Unbuilt main commits are detected without offering an old or unrelated package");
+  foreach(var state in new[]{"in_progress","completed"})
+  {
+   using var buildClient=new HttpClient(new Handler(request=>request.RequestUri!.AbsolutePath.EndsWith("/commits/main")?new(HttpStatusCode.OK){Content=new StringContent(JsonSerializer.Serialize(new{sha,commit=new{message="Building"}}))}:request.RequestUri.AbsolutePath.Contains("/actions/workflows/")?new(HttpStatusCode.OK){Content=new StringContent(JsonSerializer.Serialize(new{workflow_runs=new[]{new{head_sha=sha,status=state,conclusion=state=="completed"?"failure":null,html_url="https://github.com/DevBaka/CrateBase/actions/runs/123"}}}))}:new(HttpStatusCode.NotFound)));
+   var building=await new GitHubUpdates(buildClient).CheckMainAsync(null,default);
+   Check(building.Package==null&&building.Waiting==(state=="in_progress")&&building.BuildUrl?.EndsWith("/123")==true&&GitHubUpdates.Describe(building).Contains(state=="in_progress"?"gerade":"nicht erfolgreich"),"Main reports actual "+state+" build status and exposes its validated run link");
+  }
   using(var doc=JsonDocument.Parse(mainJson)){Check(GitHubUpdates.Parse(doc.RootElement)==null,"Stable channel excludes automated main prereleases");}
   node["target_commitish"]=new string('b',40);using(var doc=JsonDocument.Parse(node.ToJsonString()))await Refuses(()=>Task.FromResult(GitHubUpdates.Parse(doc.RootElement,sha)),"Main release must target the exact current commit");
   await Refuses(()=>Task.FromResult(GitHubUpdates.Extract(zip,Path.Combine(directory,"no-commit"),build,expectedCommit:sha)),"A main download without its expected embedded commit is rejected");

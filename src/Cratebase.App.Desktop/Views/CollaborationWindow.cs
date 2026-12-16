@@ -9,6 +9,7 @@ using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Platform.Storage;
 using Avalonia.Threading;
+using Avalonia.Styling;
 using Cratebase.Audio;
 using Cratebase.Core.Abstractions;
 using Cratebase.Core.Models;
@@ -84,7 +85,7 @@ public sealed partial class CollaborationWindow : Window
     private bool relayLoaded;
     private sealed record LocalChoice(long Id,string Name){public override string ToString()=>Name;}
     private sealed class RemoteNode(CollabNode node)
-    {public CollabNode Node {get;}=node;public string Name=>Node.Name;public List<RemoteNode> Children {get;}=[];}
+    {public CollabNode Node {get;}=node;public string Name=>Node.Name;public bool Expanded{get;set;}public List<RemoteNode> Children {get;}=[];}
     public CollaborationWindow(Collaboration store,ITrackRepository tracks,ILibraryRootRepository roots,IPlaylistRepository playlists,
         Func<IReadOnlyList<Track>> selection,Func<Task> changed,Action pauseLibrary,Func<bool> serverRunning,Func<CollabRelaySettings,Task>? configureRelay=null,Func<string>? relayStatus=null,Func<CancellationToken,Task<CollabHostInfo>>? prepareSharing=null,Func<Task>? stopSharing=null,Func<string>? webAddress=null,Func<bool>? webAllowHttp=null)
     {
@@ -123,7 +124,7 @@ public sealed partial class CollaborationWindow : Window
 
         var stop=new Button{Content="Auftrag abbrechen"};stop.Click+=(_,_)=>job?.Cancel();Grid.SetRow(stop,2);layout.Children.Add(stop);
         Grid.SetRow(status,3);layout.Children.Add(status);Content=layout;
-        connections.ItemTemplate=new FuncDataTemplate<CollabConnection>((p,_)=>new TextBlock{Text=p?.Name});
+        connections.ItemTemplate=new FuncDataTemplate<CollabConnection>((p,_)=>new TextBlock{Text=p==null?"":p.Name+" · "+(p.Cached?.Name??"Quelle wird geladen")});
         grants.ItemTemplate=new FuncDataTemplate<CollabGrant>((g,_)=>new TextBlock{Text=g==null?"":$"{g.Label} · {GrantScopeName(g)} · {(g.Rights.Stream?"Streamen · ":"")}{(g.Rights.Download?"Kopieren · ":"")}bis {g.ExpiresUtc.ToLocalTime():d}"});
         connections.SelectionChanged+=async(_,_)=>{if(!suppress&&job==null&&connections.SelectedItem is CollabConnection selected){StopAudio();ResetPersonalView();peer=selected;catalog=null;nodeId=null;rows.Clear();tree.ItemsSource=null;if(peerEdits!=null)peerEdits.IsEnabled=false;if(importActions!=null)importActions.IsEnabled=false;await Run(RefreshPeer);}};
         table.SelectionChanged+=async(_,_)=>{if(!suppress&&job==null&&table.SelectedItem is CollabTrack selected)await Run(()=>SelectReview(selected));};
@@ -249,6 +250,7 @@ public sealed partial class CollaborationWindow : Window
         layout.Children.Add(tools);Grid.SetRow(peerStatus,1);layout.Children.Add(peerStatus);
         var browser=new Grid{ColumnDefinitions=new("250,*"),ColumnSpacing=8};
         tree.ItemTemplate=new FuncTreeDataTemplate<RemoteNode>((n,_)=>new TextBlock{Text=n?.Name},n=>n.Children);
+        tree.Styles.Add(new Style(s=>s.OfType<TreeViewItem>()){Setters={new Setter(TreeViewItem.IsExpandedProperty,new Binding(nameof(RemoteNode.Expanded)){Mode=BindingMode.TwoWay})}});
         tree.SelectionChanged+=async(_,_)=>{if(!suppress&&tree.SelectedItem is RemoteNode selected){nodeId=selected.Node.Id;offset=0;await Run(Page);}};
         browser.Children.Add(tree);Grid.SetColumn(table,1);browser.Children.Add(table);Grid.SetRow(browser,2);layout.Children.Add(browser);
         var bitrate=new ComboBox{ItemsSource=new[]{96,160,256,320},SelectedItem=160,Width=90};
@@ -350,6 +352,7 @@ public sealed partial class CollaborationWindow : Window
         suppress=true;try
         {
             var map=catalog.Nodes.ToDictionary(n=>n.Id,n=>new RemoteNode(n));var top=new List<RemoteNode>();
+            if(map.TryGetValue(catalog.RootId,out var rootNode))rootNode.Expanded=true;
             foreach(var n in catalog.Nodes)if(n.ParentId is {} parent&&map.TryGetValue(parent,out var p))p.Children.Add(map[n.Id]);else top.Add(map[n.Id]);
             tree.ItemsSource=top;destinations.ItemsSource=catalog.Nodes.Where(n=>!n.Folder).ToArray();destinations.SelectedIndex=destinations.ItemCount>0?0:-1;
             moveDestinations.ItemsSource=catalog.Nodes.Where(n=>n.Folder).ToArray();moveDestinations.SelectedIndex=moveDestinations.ItemCount>0?0:-1;

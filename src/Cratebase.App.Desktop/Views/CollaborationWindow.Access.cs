@@ -40,7 +40,7 @@ public sealed partial class CollaborationWindow
     }
     private Control BuildReturnAccess()
     {
-        var panel=Stack();panel.Children.Add(new TextBlock{Text="Nur angehakte Quellen deines PCs werden zurückfreigegeben. Für Traktor-Playlists den importierten Playlist-Ordner wählen; Traktor Collection allein ist eine Titelliste.",TextWrapping=Avalonia.Media.TextWrapping.Wrap});panel.Children.Add(returnAccessPanel);
+        var panel=Stack();panel.Children.Add(new TextBlock{Text="Nur angehakte Quellen deines PCs werden zurückfreigegeben. Traktor Collection enthält auch die importierten Traktor-Playlists. Einzelne Playlist-Ordner, etwa die importierte VirtualDJ-Library, sind zusätzlich separat wählbar.",TextWrapping=Avalonia.Media.TextWrapping.Wrap});panel.Children.Add(returnAccessPanel);
         panel.Children.Add(Do("Musikordner / Unterordner hinzufügen",async()=>
         {
             var folder=(await StorageProvider.OpenFolderPickerAsync(new(){Title="Eigenen Musikordner zum Zurückfreigeben auswählen",AllowMultiple=false})).FirstOrDefault()?.TryGetLocalPath();

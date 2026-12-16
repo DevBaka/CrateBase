@@ -1,7 +1,7 @@
 namespace Cratebase.Server;
 public sealed partial class LibraryServer
 {
-    public Task QueueRoomTracksAsync(IReadOnlyList<long> ids,bool play=false,CancellationToken ct=default)=>Collaboration!=null&&activeSettings!=null?Collaboration.QueueHostSelection(ids,play,_cache,activeSettings,ct):throw new InvalidOperationException("Server ist nicht gestartet.");
+    public async Task QueueRoomTracksAsync(IReadOnlyList<long> ids,bool play=false,CancellationToken ct=default){await EnsureNativeClientAsync(ct);await Collaboration!.QueueHostSelection(ids,play,_cache,activeSettings!,ct);}
     private CancellationTokenSource? hostAudioLifetime;private Task? hostAudioTask;
     private void StartHostPlayback(ServerSettings settings)
     {

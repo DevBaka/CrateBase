@@ -3,10 +3,10 @@ using Microsoft.AspNetCore.Http;
 namespace Cratebase.Server;
 public sealed partial class LibraryServer
 {
-    public Task<CollabRoomState> ReadListeningRoomAsync(long root,CollabRoomCommand? command=null,CancellationToken ct=default)=>Collaboration!.NativeRoomAsync(_cache,activeSettings??throw new InvalidOperationException("Server starten."),command,ct,root);
+    public async Task<CollabRoomState> ReadListeningRoomAsync(long root,CollabRoomCommand? command=null,CancellationToken ct=default){await EnsureNativeClientAsync(ct);return await Collaboration!.NativeRoomAsync(_cache,activeSettings!,command,ct,root);}
     public async Task PlayListeningSourceAsync(long id,Cratebase.Core.Models.TrackQuery query,CancellationToken ct=default,long? resolvedFromId=null)
-    {var settings=activeSettings??throw new InvalidOperationException("Server starten.");var root=Collaboration!.DesktopRoomRoot;var room=await Collaboration.NativeRoomAsync(_cache,settings,null,ct,root);await Collaboration.NativePlayAsync(new(id,query,room.PlaybackMode=="off"?"order":room.PlaybackMode,ResolvedFromId:resolvedFromId),_cache,settings,ct,root);}
-    public Task<System.Text.Json.JsonElement> ListeningLinkAsync(long root,string? url=null,bool cancel=false,CancellationToken ct=default)=>Collaboration!.DesktopLinkAsync(root,url,cancel,_cache,activeSettings??throw new InvalidOperationException("Server starten."),()=>Notify(),ct);
+    {await EnsureNativeClientAsync(ct);var settings=activeSettings!;var root=Collaboration!.DesktopRoomRoot;var room=await Collaboration.NativeRoomAsync(_cache,settings,null,ct,root);await Collaboration.NativePlayAsync(new(id,query,room.PlaybackMode=="off"?"order":room.PlaybackMode,ResolvedFromId:resolvedFromId),_cache,settings,ct,root);}
+    public async Task<System.Text.Json.JsonElement> ListeningLinkAsync(long root,string? url=null,bool cancel=false,CancellationToken ct=default){await EnsureNativeClientAsync(ct);return await Collaboration!.DesktopLinkAsync(root,url,cancel,_cache,activeSettings!,()=>Notify(),ct);}
     private void MapNativeListening(WebApplication app,ServerSettings settings)
     {
         app.MapGet("/api/listening/devices",async(CancellationToken ct)=>await ReadAudioDevicesAsync(ct:ct));
@@ -25,6 +25,7 @@ public sealed partial class LibraryServer
     }
     public async Task SetListeningModeAsync(bool shared,bool visible,CancellationToken ct=default,long? selectedRoot=null)
     {
+        if(shared)await EnsureNativeClientAsync(ct);
         if(Collaboration==null||shared&&activeSettings==null)throw new InvalidOperationException("Server ist nicht gestartet.");
         if(shared)activeSettings!.AllowHostRoomPlayback=true;
         await Collaboration.SetDesktopListeningAsync(shared,visible,ct,selectedRoot);

@@ -33,10 +33,12 @@ public sealed partial class WorkspaceWindow
             var previous=string.Join("|",old.Select(e=>Signature(e.RemotePeer!)));
             static string Signature(CollabConnection p)=>$"{p.Id}:{p.Name}:{p.Cached!.Name}:{p.Cached.Revision}:{p.Cached.SourceKind}:{p.Cached.Rights}";
             if(signature==previous)return;
+            static IEnumerable<BrowserEntry> Walk(BrowserEntry e)=>new[]{e}.Concat(e.Children.SelectMany(Walk));
+            var expanded=old.SelectMany(Walk).ToDictionary(e=>(e.RemotePeer!.Cached!.HostId,e.RemotePeer.Cached.RootId,e.RemoteNode),e=>e.Expanded);
             foreach(var entry in old)entries.Remove(entry);
             foreach(var peer in desired)
             {
-                entries.Add(BuildRemoteBrowserRoot(peer));
+                var root=BuildRemoteBrowserRoot(peer);foreach(var entry in Walk(root))if(expanded.TryGetValue((peer.Cached!.HostId,peer.Cached.RootId,entry.RemoteNode),out var value))entry.Expanded=value;entries.Add(root);
             }
         }
     }
@@ -47,6 +49,8 @@ public sealed partial class WorkspaceWindow
     {
         var catalog=peer.Cached??throw new ArgumentException("Freigabekatalog fehlt.");
         var root=RemoteEntry(peer,catalog.RootId,"Freigabe · "+peer.Name+" · "+catalog.Name,true);
+        root.Expanded=true;
+        var sourceNodes=catalog.Nodes.DistinctBy(n=>n.Id).ToDictionary(n=>n.Id);
         var nodes=catalog.Nodes.Where(n=>n.Id!=catalog.RootId).DistinctBy(n=>n.Id)
             .ToDictionary(n=>n.Id,n=>RemoteEntry(peer,n.Id,n.Name,n.Folder));
         foreach(var n in catalog.Nodes.Where(n=>n.Id!=catalog.RootId).DistinctBy(n=>n.Id))
@@ -55,7 +59,7 @@ public sealed partial class WorkspaceWindow
             while(ancestor.ParentId is {} parent&&parent!=catalog.RootId)
             {
                 if(!seen.Add(parent)||seen.Count>256)throw new IOException("Ungültige Freigabe-Hierarchie.");
-                ancestor=catalog.Nodes.FirstOrDefault(x=>x.Id==parent)??throw new IOException("Freigabe-Ordner fehlt.");
+                ancestor=sourceNodes.GetValueOrDefault(parent)??throw new IOException("Freigabe-Ordner fehlt.");
             }
             if(n.ParentId is {} id&&nodes.TryGetValue(id,out var group))group.Children.Add(nodes[n.Id]);else root.Children.Add(nodes[n.Id]);
         }

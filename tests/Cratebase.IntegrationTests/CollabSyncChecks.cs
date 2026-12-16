@@ -217,6 +217,13 @@ internal static class CollabSyncChecks
         Check(forwarded.Queue.Single().Id==canonical.Queue.Single().Id&&forwarded.Track?.ContentHash==canonical.Track?.ContentHash,"Both directions of a paired shared collection use one listening room while translating local track IDs");
         forwarded=await ownerMirrorClient.RoomCommandAsync(friendPeer,new("pause",forwarded.Revision,Guid.NewGuid()));
         Check(!(await mirrorClient.RoomAsync(groupPeer)).Playing,"Room commands from the other mirrored collection reach the shared room authority");
+        Check(!friendServer.IsRunning,"Participant has no manually enabled local web server");
+        var nativeStates=await Task.WhenAll(Enumerable.Range(0,4).Select(_=>friendServer.ReadListeningRoomAsync(friendHetzers.RootId)));
+        Check(friendServer.IsRunning&&new Uri(friendServer.Address).Host=="127.0.0.1"&&nativeStates.All(r=>r.Queue.Single().Id==canonical.Queue.Single().Id),"Concurrent native room actions automatically start one private loopback runtime and reach the existing shared room");
+        var otherSong=mirrorClient.CachedPage(groupPeer,groupPeer.Cached!.RootId).Tracks.First(t=>t.Id!=groupSong.Id);
+        var beforeNext=await mirrorClient.RoomAsync(groupPeer);await mirrorClient.RoomCommandAsync(groupPeer,new("enqueue",beforeNext.Revision,Guid.NewGuid(),otherSong.Id));
+        var afterNext=await friendServer.ReadListeningRoomAsync(friendHetzers.RootId,new("next",0,Guid.NewGuid()));
+        Check(afterNext.Track?.Title==otherSong.Title&&(await mirrorClient.RoomAsync(groupPeer)).Track?.Title==otherSong.Title,"Participant's native Next changes the host room without requiring Server starten");
         await mirrorClient.RefreshSharedReviewsAsync(groupPeer);
         Check((await new LibraryQuery(factory).TotalsAsync(new(new(LibraryTargetKind.Collection,"all"),Filters:[new("banger",MetadataOperator.Equals,"true")]))).Count>=1,"Banger is persisted and can be queried as an independent metadata flag");
         var newDestination=Path.Combine(work,"owner-Hetzers-new");await server.Collaboration.EnableSharedAsync(hetzers.RootId,newDestination);await server.Collaboration.NormalizeSharedAsync();

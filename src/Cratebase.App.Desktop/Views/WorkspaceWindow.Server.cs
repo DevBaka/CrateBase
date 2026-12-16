@@ -40,6 +40,7 @@ public sealed partial class WorkspaceWindow
             }
             catch(Exception ex){_serverStartupError="Serverstart fehlgeschlagen: "+ex.Message;Status(_serverStartupError);}
         }
+        if(_server!=null&&!_server.IsRunning)try{await _server.EnsureNativeClientAsync();}catch(Exception ex){Status("Lokaler Hörraum-Client konnte nicht starten: "+ex.Message);}
         _server?.StartPeerSynchronization();
         if(_server?.Collaboration is {} collab&&(await collab.ReadAsync()).DirectSharingEnabled)
             try{await _server.PrepareSharingAsync();}catch(Exception ex){Status("Collab-Freigabe konnte nicht starten: "+ex.Message);}
