@@ -58,6 +58,8 @@ public static class VirtualDjReader
             foreach(var file in Directory.EnumerateFiles(folder,"*",options).Order(StringComparer.OrdinalIgnoreCase))
             {
                 var extension=Path.GetExtension(file).ToLowerInvariant();if(extension is not (".xml" or ".vdjfolder" or ".m3u" or ".m3u8"))continue;
+                try
+                {
                 var paths=new List<string>();
                 if(extension is ".m3u" or ".m3u8")
                 {foreach(var line in File.ReadLines(file)){var value=line.Trim();if(value.Length==0||value.StartsWith('#'))continue;var path=ResolvePath(value,Path.GetDirectoryName(file)!);if(path!=null)paths.Add(path);}}
@@ -70,6 +72,9 @@ public static class VirtualDjReader
                 }
                 var relative=Path.GetRelativePath(directory,file).Replace('\\','/');var segments=relative.Split('/');
                 result.Add(new(relative,Path.GetFileNameWithoutExtension(file),segments[..^1],paths));
+                }
+                catch(Exception ex) when(ex is XmlException or IOException or UnauthorizedAccessException)
+                {warnings?.Add(Path.GetRelativePath(directory,file)+": Liste nicht lesbar, übrige Listen werden weiter importiert. "+ex.Message);}
             }
         }
         return result;

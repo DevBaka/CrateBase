@@ -42,9 +42,11 @@ internal static class SessionSourcesChecks
         var localRoot=await owner.Store.LocalSessionRootAsync(main);
         await owner.Store.PublishLocalSessionSourcesAsync(localRoot,new(owner.Settings.Port,[owner.Address.ToString()]),publicFolder);
         await publishing.RefreshSessionSourcesNowAsync(main);await visiting.RefreshSessionSourcesNowAsync(viewing);
+        Check(host.Store.AvailableSessionPeers.Any(p=>p.Name.EndsWith("public",StringComparison.Ordinal)),"Host desktop discovers incoming participant folder announcements too");
         Check(guest.Store.AvailableSessionPeers.Length==2&&(await guest.Store.ReadAsync()).Connections.Count==1,"Native participant discovers personal collection and selected folder without persisting permanent extra invitations");
         var folderPeer=guest.Store.AvailableSessionPeers.Single(p=>p.Name.EndsWith("public",StringComparison.Ordinal));var personalPeer=guest.Store.AvailableSessionPeers.Single(p=>p.Name.Contains("Persönliche Collection"));
         var nativePage=await visiting.PageAsync(folderPeer,folderPeer.Cached!.RootId);Check(nativePage.Tracks.Length==1&&nativePage.Tracks[0].Id==publicId,"Native session folder browser sees only explicitly offered tracks");
+        Check(folderPeer.Cached.SourceKind=="folder"&&personalPeer.Cached!.SourceKind=="collection","Remote catalog distinguishes filesystem folders from collections");
         var ownPage=await visiting.PageAsync(personalPeer,personalPeer.Cached!.RootId);Check(ownPage.Tracks.Length==1&&ownPage.Tracks[0].Id==publicId&&ownPage.Tracks[0].Dark,"Personal collection exposes the owner's own tags instead of another author's effective flags");
         using var browser=new HttpClient(new HttpClientHandler{CookieContainer=new CookieContainer()}){BaseAddress=host.Address};browser.DefaultRequestHeaders.Add("Origin",host.Address.GetLeftPart(UriPartial.Authority));browser.DefaultRequestHeaders.Add("X-Cratebase-Web","1");
         (await browser.PostAsJsonAsync("web/login",new{invitation=CollabPairing.Encode(new(host.Address.ToString(),guestKey,Encrypted:true))})).EnsureSuccessStatusCode();
@@ -65,6 +67,7 @@ internal static class SessionSourcesChecks
         var remote=nativePage.Tracks[0];await visiting.PublishReviewAsync(folderPeer,remote.Id,new(Oldschool:true));await visiting.SavePersonalAsync(folderPeer.Cached!.HostId,remote,new(Oldschool:true));
         var personal=await guest.Query.QueryAsync(new(new(LibraryTargetKind.PersonalCollection,"Personal")));Check(personal.Count==1&&personal[0].Oldschool&&!personal[0].Dark,"Native self-tagging imports into local shared storage and personal selection without claiming the owner's tags");
         await owner.Store.RemoveLocalSessionSourcesAsync(localRoot);await publishing.RefreshSessionSourcesNowAsync(main);
+        Check(host.Store.AvailableSessionPeers.Length==0,"Host desktop removes withdrawn participant sources");
         var updated=await browser.GetFromJsonAsync<JsonElement>("web/session");Check(updated.GetProperty("sources").GetArrayLength()==1&&!(await browser.GetAsync($"web/api/tracks?source={index}&node={catalog.RootId}")).IsSuccessStatusCode,"Leaving or withdrawing removes session sources and immediately denies old browser bindings");
     }
     private static async Task<long> AddTone(Fixture f,string directory,string title,int hz)

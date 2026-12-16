@@ -18,7 +18,7 @@ public sealed partial class WorkspaceWindow
             if(_planningCues==null){Status("Cue-Repository nicht verfügbar.");return;}
             path=choice==0?JsonSerializer.Deserialize<string>(await _state.ReadAsync(VirtualDjLibrary.LastSourceKey)??"null"):null;
             if(path==null&&choice==0)
-                path=new[]{Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments),Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData)}.Select(d=>Path.Combine(d,"VirtualDJ","database.xml")).FirstOrDefault(File.Exists);
+                path=DjLibraryDiscovery.Discover(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments),Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData)).FirstOrDefault(s=>s.Kind=="VirtualDJ")?.Path;
             if(path==null){var files=await StorageProvider.OpenFilePickerAsync(new(){Title="VirtualDJ database.xml auswählen",AllowMultiple=false,FileTypeFilter=[new("VirtualDJ-Datenbank"){Patterns=["*.xml"]}]});path=files.FirstOrDefault()?.TryGetLocalPath();}
             if(path==null)return;
             if(!File.Exists(path)){Status("VirtualDJ-Quelle nicht erreichbar. Bitte „Andere database.xml wählen“ verwenden.");return;}
@@ -67,7 +67,7 @@ public sealed partial class WorkspaceWindow
         var result=await Task.Run(()=>adapter.ImportAsync(path,progress,ct),ct);
         _revealPlaylist=result.RootId;await ReloadBrowsers();await Open(new(LibraryTargetKind.PlaylistFolder,"VirtualDJ",result.RootId),_active);await RefreshLists();
         await RecordDjImportAsync("VirtualDJ",path,before?.Stamp,result.Warnings.Count);
-        Status($"VirtualDJ: {result.Tracks:N0} Tracks · {result.Lists:N0} Listen · {result.Cues:N0} Cue-/Grid-Punkte · {result.Missing:N0} nicht erreichbar.");
+        Status($"VirtualDJ: {result.Tracks:N0} Tracks · {result.Lists:N0} Listen · {result.Cues:N0} Cue-/Grid-Punkte · {result.Missing:N0} nicht erreichbar · Quelle: {path}");
         if(result.Warnings.Count>0)await Choose("VirtualDJ · Hinweise",string.Join("\n",result.Warnings.Take(40)),["Schließen"]);
     }
 

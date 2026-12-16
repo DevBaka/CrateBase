@@ -102,7 +102,7 @@ public sealed partial class CollaborationClient(Collaboration store,ITrackReposi
     }
     public async Task RefreshAsync(CollabConnection peer,CollabCatalog catalog,CancellationToken ct=default)
     {
-        if(peer.Cached?.Revision==catalog.Revision&&peer.Cached?.Name==catalog.Name&&peer.Cached?.Rights==catalog.Rights&&peer.Cached.ViewerId==catalog.ViewerId)return;
+        if(peer.Cached?.Revision==catalog.Revision&&peer.Cached?.Name==catalog.Name&&peer.Cached?.Rights==catalog.Rights&&peer.Cached.ViewerId==catalog.ViewerId&&peer.Cached.SourceKind==catalog.SourceKind)return;
         await store.ChangeAsync(s=>{var index=s.Connections.FindIndex(p=>p.Id==peer.Id);if(index>=0)s.Connections[index]=s.Connections[index] with{Cached=catalog};},ct);
     }
     public async Task<CollabPage> PageAsync(CollabConnection peer,long nodeId,int offset=0,string? search=null,CancellationToken ct=default,string? revision=null)

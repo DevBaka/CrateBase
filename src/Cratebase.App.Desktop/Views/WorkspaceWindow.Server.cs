@@ -44,6 +44,7 @@ public sealed partial class WorkspaceWindow
         if(_server?.Collaboration is {} collab&&(await collab.ReadAsync()).DirectSharingEnabled)
             try{await _server.PrepareSharingAsync();}catch(Exception ex){Status("Collab-Freigabe konnte nicht starten: "+ex.Message);}
         if(_serverStartupError!=null)Status(_serverStartupError);
+        StartPeerBrowserRefresh();await RefreshRemoteBrowsers();
     }
     private void OnRemoteLibraryChanged(RemoteChange change)
     {
@@ -68,6 +69,7 @@ public sealed partial class WorkspaceWindow
     }
     private async Task StopServerAsync()
     {
+        DisposeRemoteBrowsers();
         _remoteRefresh?.Cancel();
         if(_server!=null){_server.Changed-=OnRemoteLibraryChanged;await Safe(async()=>await _server.DisposeAsync());}
     }

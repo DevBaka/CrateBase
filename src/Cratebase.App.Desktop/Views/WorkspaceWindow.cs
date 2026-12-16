@@ -43,6 +43,8 @@ public sealed class WorkspaceSettings
 
 public sealed class BrowserEntry(LibraryTarget target)
 {
+    public Cratebase.Server.CollabConnection? RemotePeer { get; init; }
+    public long RemoteNode { get; init; }
     public LibraryTarget Target { get; } = target;
     public ObservableCollection<BrowserEntry> Children { get; } = new();
     public bool Loaded { get; set; }
@@ -375,7 +377,9 @@ public sealed partial class WorkspaceWindow : Window
         table.ContextMenu=menu; content.Children.Add(table);
         var footer=new Grid { ColumnDefinitions=new("*,Auto") }; Grid.SetRow(footer,3); footer.Children.Add(BoundText("Summary",11));
         var more=Button("Weitere laden",()=>vm.ReloadAsync(false)); Grid.SetColumn(more,1); footer.Children.Add(more); content.Children.Add(footer);
-        var border=new Border { Child=content,Background=Surface,BorderBrush=index==0?Accent:Brush.Parse("#29313E"),BorderThickness=new Thickness(1),CornerRadius=new CornerRadius(6) };
+        _localPaneContents[index]=content;
+        var host=new Grid();host.Children.Add(content);_paneHosts[index]=host;
+        var border=new Border { Child=host,Background=Surface,BorderBrush=index==0?Accent:Brush.Parse("#29313E"),BorderThickness=new Thickness(1),CornerRadius=new CornerRadius(6) };
         border.AddHandler(PointerPressedEvent,(_,_)=>Activate(index),RoutingStrategies.Tunnel); _paneBorders[index]=border;
         return border;
     }
@@ -389,6 +393,12 @@ public sealed partial class WorkspaceWindow : Window
             if(entry==null) return new TextBlock();
             var visual=new Border { Padding=new Thickness(4,6),Child=new TextBlock { Text=entry.Label,TextTrimming=TextTrimming.CharacterEllipsis },Background=Brushes.Transparent };
             var context=new ContextMenu();
+            if(entry.RemotePeer!=null)
+            {
+                context.Items.Add(Menu("Oben öffnen",()=>OpenRemoteBrowser(entry,0)));
+                context.Items.Add(Menu("Unten öffnen",()=>OpenRemoteBrowser(entry,1)));
+                visual.ContextMenu=context;return visual;
+            }
             context.Items.Add(Menu("Oben öffnen",()=>Open(entry.Target,0)));
             if(entry.Target.Kind==LibraryTargetKind.SmartPlaylist)
             {
@@ -438,10 +448,10 @@ public sealed partial class WorkspaceWindow : Window
             WireDrop(visual,()=>entry.Target);
             return visual;
         },entry=>entry.Children);
-        tree.SelectionChanged+=async (_,_)=> { if(tree.SelectedItem is BrowserEntry entry) { _selectedBrowser=entry; await Safe(()=>Open(entry.Target,_active)); } };
+        tree.SelectionChanged+=async (_,_)=> { if(tree.SelectedItem is BrowserEntry entry) { _selectedBrowser=entry; await Safe(()=>entry.RemotePeer!=null?OpenRemoteBrowser(entry,_active):Open(entry.Target,_active)); } };
         tree.AddHandler(TreeViewItem.ExpandedEvent,async (sender,e)=>
         {
-            if(e.Source is not TreeViewItem { DataContext: BrowserEntry entry } || entry.Target.Kind!=LibraryTargetKind.Directory || entry.Loaded) return;
+            if(e.Source is not TreeViewItem { DataContext: BrowserEntry entry } || entry.RemotePeer!=null || entry.Target.Kind!=LibraryTargetKind.Directory || entry.Loaded) return;
             entry.Loaded=true;
             await Safe(async ()=>
             {
@@ -543,6 +553,7 @@ public sealed partial class WorkspaceWindow : Window
         foreach(var profile in _favorites.Profiles)
             foreach(var slot in profile.Targets.Keys.ToArray())
                 if(profile.Targets[slot] is { Kind:LibraryTargetKind.Playlist,PlaylistId:{ } id } target && map.TryGetValue(id,out var node)) profile.Targets[slot]=target with { Name=node.Target.Name };
+        await RefreshRemoteBrowsers();
         RebuildSlots();
     }
     private void TrackAvailabilityChanged(Track changed)
@@ -579,6 +590,7 @@ public sealed partial class WorkspaceWindow : Window
     }
     private async Task Open(LibraryTarget target,int index)
     {
+        ShowLocalBrowser(index);
         Activate(index);var epoch=Interlocked.Increment(ref _paneOpenEpoch[index]);
         await _panes[index].OpenAsync(target);
         if(epoch!=Volatile.Read(ref _paneOpenEpoch[index]))return;
@@ -653,7 +665,7 @@ public sealed partial class WorkspaceWindow : Window
             button.Click+=async (_,_)=> { if(target!=null) await Safe(()=>Open(target,_active)); };
             WireDrop(button,()=>ActiveProfile?.Targets.GetValueOrDefault(slot),slot);
             var menu=new ContextMenu();
-            menu.Items.Add(Menu("Gewähltes Browser-Ziel zuweisen",async ()=> { if(_selectedBrowser!=null) await AssignSlot(slot,_selectedBrowser.Target); }));
+            menu.Items.Add(Menu("Gewähltes Browser-Ziel zuweisen",async ()=> { if(_selectedBrowser?.RemotePeer!=null){Status("Freigegebene Quellen sind nicht als lokale Favoriten verfügbar.");return;}if(_selectedBrowser!=null) await AssignSlot(slot,_selectedBrowser.Target); }));
             menu.Items.Add(Menu("MIDI lernen",()=> { _learnSlot=slot; Status($"MIDI-Learn: Taste für Slot {slot+1} drücken. MIDI-Gerät vorher im MIDI-Dialog verbinden."); return Task.CompletedTask; }));
             menu.Items.Add(Menu("MIDI-Zuweisung entfernen",async ()=> { _settings.Midi.RemoveAll(b=>b.Slot==slot); await SaveSettings(); RebuildSlots(); }));
             menu.Items.Add(Menu("Slot leeren",async ()=> { ActiveProfile?.Targets.Remove(slot); ActiveProfile?.Slots.Remove(slot); await SaveFavorites(); RebuildSlots(); }));

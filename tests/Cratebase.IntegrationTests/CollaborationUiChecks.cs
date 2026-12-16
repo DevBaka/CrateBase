@@ -24,6 +24,25 @@ internal static class CollaborationUiChecks
         var host=Guid.NewGuid();var author=Guid.NewGuid();var remote=new CollabTrack(88,"Remote track","Remote artist",null,"Techno",null,140,"8A","wav",6000,1000,160,true,false,false,false,Rating:1);
         var cached=new CollabCatalog(host,"Shared","1",41,new(true,true,true,true),[new(41,null,"Shared",true),new(42,41,"Playlist",false)]);
         var connection=new CollabConnection(Guid.NewGuid(),"Offline friend","http://127.0.0.1:1/",new string('A',64),true,cached,Encrypted:true);
+        var browserRoot=WorkspaceWindow.BuildRemoteBrowserRoot(connection);
+        if(browserRoot.RemotePeer?.Id!=connection.Id||browserRoot.Target.PlaylistId!=null||browserRoot.Children.Single().RemoteNode!=42||browserRoot.Children.Single().Target.PlaylistId!=null)throw new Exception("Remote hierarchy leaked identities into local playlist targets.");
+        using(var remotePane=new RemoteLibraryPane(new(store,tracks,roots,lists),connection,42,()=>Task.CompletedTask,()=>.8))
+        {
+            var remoteTable=remotePane.Children.OfType<DataGrid>().Single();
+            if(!remoteTable.IsReadOnly||remoteTable.ItemsSource is not System.Collections.ObjectModel.ObservableCollection<CollabTrack>)throw new Exception("Remote tracks must use their own read-only pane, never local Track rows.");
+        }
+        Console.WriteLine("PASS: Main browser retains remote playlist hierarchy and isolates remote IDs and read-only track rows.");
+        using(var handler=new RemoteBrowserHandler(cached,remote))
+        using(var remotePane=new RemoteLibraryPane(new(store,tracks,roots,lists,handler),connection with{Encrypted=false},42,()=>Task.CompletedTask,()=>.8))
+        {
+            var load=remotePane.RefreshAsync();Pump(()=>load.IsCompleted);load.GetAwaiter().GetResult();
+            var remoteTable=remotePane.Children.OfType<DataGrid>().Single();
+            if(remoteTable.ItemsSource!.Cast<CollabTrack>().Single().Id!=88||handler.LastNode!="42")throw new Exception("Main remote pane did not fetch the selected peer playlist.");
+            var searchBox=remotePane.GetLogicalDescendants().OfType<TextBox>().Single();searchBox.Text="absent";
+            load=remotePane.RefreshAsync();Pump(()=>load.IsCompleted);load.GetAwaiter().GetResult();
+            if(remoteTable.ItemsSource!.Cast<CollabTrack>().Any()||handler.LastSearch!="absent")throw new Exception("Main remote search did not reach the selected source.");
+        }
+        Console.WriteLine("PASS: Main remote pane loads the selected scoped playlist and sends search queries without inserting local tracks.");
         using(var snapshot=store.Offline.BeginAsync(connection.Id,cached,CancellationToken.None).GetAwaiter().GetResult()){snapshot.Add(42,0,[remote],true,CancellationToken.None);snapshot.Commit();}
         store.ChangeAsync(s=>{s.Connections.Add(connection);s.PersonalTags[Collaboration.TrackIdentity(host,88)]=new(Club:false,Rating:3,Review:"Private draft");s.CachedReviews[Collaboration.TrackIdentity(host,88)]=[new(41,author,"Bob",88,new(Rating:5,Genre:"Hard Techno",Review:"Great track",Banger:true,Trash:true),DateTime.UtcNow)];}).GetAwaiter().GetResult();
         var sharingStarts=0;
@@ -89,6 +108,21 @@ internal static class CollaborationUiChecks
         var until=DateTime.UtcNow.AddSeconds(10);
         while(!condition()){Dispatcher.UIThread.RunJobs();if(DateTime.UtcNow>until)throw new Exception("UI timeout");Thread.Sleep(10);}
         Dispatcher.UIThread.RunJobs();
+    }
+    private sealed class RemoteBrowserHandler(CollabCatalog catalog,CollabTrack track):System.Net.Http.HttpMessageHandler
+    {
+        public string? LastNode,LastSearch;
+        protected override Task<System.Net.Http.HttpResponseMessage> SendAsync(System.Net.Http.HttpRequestMessage request,CancellationToken ct)
+        {
+            object payload=catalog;
+            if(request.RequestUri!.AbsolutePath.EndsWith("/tracks"))
+            {
+                var query=Microsoft.AspNetCore.WebUtilities.QueryHelpers.ParseQuery(request.RequestUri.Query);
+                LastNode=query["node"];LastSearch=query["search"];
+                payload=new CollabPage(string.IsNullOrEmpty(LastSearch)?[track]:[],string.IsNullOrEmpty(LastSearch)?1:0);
+            }
+            return Task.FromResult(new System.Net.Http.HttpResponseMessage(System.Net.HttpStatusCode.OK){Content=System.Net.Http.Json.JsonContent.Create(payload)});
+        }
     }
 }
 

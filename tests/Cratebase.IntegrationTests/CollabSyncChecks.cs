@@ -186,6 +186,16 @@ internal static class CollabSyncChecks
         await mirrorClient.ConnectSharedAsync(groupPeer,groupInvite,friendHost,Path.Combine(work,"friend-Hetzers"));
         var ownerState=await server.Collaboration.ReadAsync();var friendState=await friendServer.Collaboration.ReadAsync();
         Check(ownerState.Mirrors.Any(m=>m.CollectionId==hetzers.Id)&&friendState.Mirrors.Any(m=>m.CollectionId==hetzers.Id)&&ownerState.Connections.Any(p=>p.Cached is {RootId:0,Rights.EditPlaylists:false})&&friendState.Connections.Any(p=>p.Cached is {RootId:0,Rights.EditPlaylists:false}),"One shared invitation pairs both collections and creates separate read/copy-only library connections");
+        var friendFolder=await friendLists.CreateAsync("Friend Traktor playlists",PlaylistNodeType.Folder,null);
+        var friendPlaylist=await friendLists.CreateAsync("Only selected folder",PlaylistNodeType.Playlist,friendFolder.Id);
+        var sourceKey=await friendServer.Collaboration.InviteSourceAsync(new(LibraryTargetKind.PlaylistFolder,friendFolder.Name,friendFolder.Id),"Explicit return offer",new(true,false),DateTime.UtcNow.AddDays(1),true);
+        var returnOffers=new[]{new CollabInvitation(friendHost.Addresses[0],sourceKey,Encrypted:true,Addresses:friendHost.Addresses,Name:friendFolder.Name,GranularAccess:true)};
+        var beforeOffers=ownerState.Connections.Count;
+        await mirrorClient.ConnectSharedAsync(groupPeer,groupInvite,friendHost,reciprocalAccess:returnOffers);
+        var returned=(await server.Collaboration.ReadAsync()).Connections.Single(p=>p.Key==sourceKey);
+        Check(returned.Cached!.Nodes.Any(n=>n.Id==friendPlaylist.Id)&&!returned.Cached.Rights.EditPlaylists&&!returned.Cached.Rights.Download,"Existing pairing accepts selected return playlist hierarchy with scoped read/stream rights");
+        await mirrorClient.ConnectSharedAsync(groupPeer,groupInvite,friendHost);
+        Check((await server.Collaboration.ReadAsync()).Connections.Count==beforeOffers+1,"Reconnecting preserves return offers and reuses reciprocal credentials without duplicate connections");
         await mirrorClient.ReconcileAsync(groupPeer);await mirrorClient.SyncMirrorsAsync(groupPeer);
         var friendHetzers=(await friendServer.Collaboration.ReadAsync()).Collections.Single(c=>c.Id==hetzers.Id);
         Check(Directory.GetFiles(friendHetzers.Directory!,"*.wav",SearchOption.AllDirectories).Single().Contains(Path.Combine("Techno","Hard Techno")),"Only the selected shared track is copied to the other PC using the Club genre-folder layout");

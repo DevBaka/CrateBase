@@ -7,7 +7,7 @@ public sealed record CollabGrant(Guid Id,string Label,long RootId,string KeyHash
 public sealed record CollabInvitation(string Address,string Key,string? AlternateAddress=null,bool Encrypted=false,string[]? Addresses=null,string? Name=null,Guid? SharedId=null,string? SharedName=null,string? LibraryKey=null,CollabInvitation[]? Access=null,bool GranularAccess=false,bool AutoListen=false);
 public sealed record CollabConnection(Guid Id,string Name,string Address,string Key,bool AllowHttp=false,CollabCatalog? Cached=null,string? AlternateAddress=null,bool Encrypted=false,string[]? Addresses=null,Guid? SessionSourceId=null);
 public sealed record CollabNode(long Id,long? ParentId,string Name,bool Folder);
-public sealed record CollabCatalog(Guid HostId,string Name,string Revision,long RootId,CollabRights Rights,CollabNode[] Nodes,bool DynamicRoot=false,int SnapshotVersion=0,Guid ViewerId=default);
+public sealed record CollabCatalog(Guid HostId,string Name,string Revision,long RootId,CollabRights Rights,CollabNode[] Nodes,bool DynamicRoot=false,int SnapshotVersion=0,Guid ViewerId=default,string SourceKind="collection");
 public sealed record CollabSnapshotPacket(string Kind,CollabCatalog? Catalog=null,CollabTrack[]? Tracks=null,SharedLibraryMember[]? Members=null,long TrackCount=0,long MemberCount=0);
 public sealed record CollabTrack(long Id,string Title,string Artist,string? Album,string? Genre,string? SubGenre,double? Bpm,string? MusicalKey,
     string Format,int DurationMs,long Bytes,int? BitrateKbps,bool Club,bool Extended,bool Intro,bool Trash,string? Comment=null,string? Comment2=null,string? Color=null,int Rating=0,int? Year=null,bool Missing=false,bool Banger=false,string? ContentHash=null,bool Chill=false,bool Ok=false,bool Melodic=false,bool Abriss=false,bool Kinky=false,[property:System.Text.Json.Serialization.JsonPropertyName("goodvibes")] bool GoodVibes=false,bool Depressed=false,[property:System.Text.Json.Serialization.JsonPropertyName("remixbootleg")] bool RemixBootleg=false,bool Party=false,bool Classic=false,bool Dark=false,bool Uplifting=false,bool Oldschool=false,bool Love=false,bool Sadlove=false,bool Funny=false,bool Custom1=false,bool Custom2=false,bool Custom3=false,bool Custom4=false,bool Custom5=false,bool Custom6=false,bool Happylove=false,bool Remixrap=false,bool Remixmetal=false,bool Remixpop=false,bool Remixothers=false,bool Remixschlager=false)
@@ -36,6 +36,7 @@ public sealed class CollabState
     public CollabRelaySettings Relay {get;set;}=new();
     public Dictionary<string,CollabPersonalTags> PersonalTags {get;set;}=[];
     public Dictionary<Guid,string> DownloadFolders {get;set;}=[];
+    public Dictionary<Guid,CollabInvitation> ReciprocalInvitations {get;set;}=[];
     public Dictionary<string,CollabReview[]> CachedReviews {get;set;}=[];
     public Dictionary<Guid,string> ArchiveFiles {get;set;}=[];
     public Dictionary<long,List<CollabCue>> TrackCues {get;set;}=[];

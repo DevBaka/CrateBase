@@ -26,6 +26,7 @@ public sealed partial class WorkspaceWindow
     private CancellationTokenSource? _libraryPlayRequest;
     private async Task StartLibraryPlaybackAsync(Track track,IReadOnlyList<Track> queue,LibraryTarget target)
     {
+        StopRemoteBrowserAudio();
         _libraryPlayRequest?.Cancel();using var request=new CancellationTokenSource();_libraryPlayRequest=request;
         try{await StartSelectedLibraryTrackAsync(track,queue,target,request.Token);}
         catch(OperationCanceledException) when(request.IsCancellationRequested){}

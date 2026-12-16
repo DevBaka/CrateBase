@@ -4,17 +4,20 @@ using Cratebase.Import;
 namespace Cratebase.Server;
 public sealed partial class CollaborationClient
 {
-    public async Task ConnectSharedAsync(CollabConnection peer,CollabInvitation invitation,CollabHostInfo localHost,string? directory=null,CancellationToken ct=default)
+    public async Task ConnectSharedAsync(CollabConnection peer,CollabInvitation invitation,CollabHostInfo localHost,string? directory=null,CancellationToken ct=default,CollabInvitation[]? reciprocalAccess=null)
     {
         if(invitation.SharedId is not {} shared||!invitation.Encrypted)throw new ArgumentException("Einladung ist keine gemeinsame Collection.");
         var collection=await store.EnsureSharedAsync(shared,invitation.SharedName??"Gemeinsame Collection",directory,ct);
         if(localHost.Addresses.Length==0)throw new InvalidOperationException("Kein LAN-/VPN-Netzwerk für die Rückverbindung gefunden.");
         var existing=(await store.ReadAsync(ct)).Mirrors.Any(m=>m.CollectionId==shared&&m.PeerId==peer.Id);
         if(!existing)await store.ChangeAsync(s=>{if(!s.Mirrors.Any(m=>m.CollectionId==shared)&&peer.Cached!=null)s.GroupOwners[shared]=peer.Cached.HostId;s.Mirrors.Add(new(shared,peer.Id));},ct);
-        var key=await store.InviteAsync(collection.RootId,Environment.MachineName,new(true,true,true,true),DateTime.UtcNow.AddDays(90),true,ct,true);
-        var libraryKey=invitation.GranularAccess?null:await store.InviteAsync(0,Environment.MachineName+" · Library",new(true,true,false,false),DateTime.UtcNow.AddDays(90),true,ct,true);
-        var reciprocal=new CollabInvitation(localHost.Addresses[0],key,Encrypted:true,Addresses:localHost.Addresses,Name:Environment.MachineName,SharedId:shared,SharedName:collection.Name,LibraryKey:libraryKey,GranularAccess:invitation.GranularAccess);
+        var saved=await store.ReadAsync(ct);saved.ReciprocalInvitations.TryGetValue(peer.Id,out var previous);
+        var reusable=previous!=null&&saved.Grants.Any(g=>g.RootId==collection.RootId&&g.KeyHash==Collaboration.Hash(previous.Key)&&g.ExpiresUtc>DateTime.UtcNow);
+        var key=reusable?previous!.Key:await store.InviteAsync(collection.RootId,Environment.MachineName,new(true,true,true,true),DateTime.UtcNow.AddDays(90),true,ct,true);
+        var libraryKey=invitation.GranularAccess?null:previous?.LibraryKey??await store.InviteAsync(0,Environment.MachineName+" · Library",new(true,true,false,false),DateTime.UtcNow.AddDays(90),true,ct,true);
+        var reciprocal=new CollabInvitation(localHost.Addresses[0],key,Encrypted:true,Addresses:localHost.Addresses,Name:Environment.MachineName,SharedId:shared,SharedName:collection.Name,LibraryKey:libraryKey,Access:reciprocalAccess??previous?.Access,GranularAccess:invitation.GranularAccess);
         using var response=await Send(peer,"pair",ct,HttpMethod.Post,new CollabPairRequest(shared,reciprocal));
+        await store.ChangeAsync(s=>s.ReciprocalInvitations[peer.Id]=reciprocal,ct);
         await ConnectLibraryAsync(peer,invitation,ct);
     }
     public async Task ConnectLibraryAsync(CollabConnection peer,CollabInvitation invitation,CancellationToken ct=default)

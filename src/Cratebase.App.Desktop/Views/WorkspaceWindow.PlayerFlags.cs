@@ -55,6 +55,7 @@ public sealed partial class WorkspaceWindow
     }
     private async Task TogglePlayerFlag(string field)
     {
+        if(_remotePanes.Any(p=>p?.Playing==true)){Status("Fremden Track unter Freunde & Musik bewerten; die unteren Tags gehören zum lokalen Player.");return;}
         var loaded=_player.CurrentTrack;
         await _playerFlagGate.WaitAsync();
         try

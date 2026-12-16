@@ -48,7 +48,7 @@ public sealed partial class Collaboration(IWorkspaceStateStore state,ITrackRepos
     }
     public async Task QueryFlagAsync(long id,string field,bool value,CancellationToken ct=default){await query.SetFlagAsync([id],field,value,ct);await EnsureTaggedMembershipAsync(id,field,value,ct);}
     private static CollabTrack SharedDto(Track track,CollabState state)=>CollabTrack.From(track) with{ContentHash=state.FileHashes.GetValueOrDefault(track.Id)};
-    private static string Hash(string text)=>Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(text)));
+    internal static string Hash(string text)=>Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(text)));
     public static void ValidateName(string? name){if(string.IsNullOrWhiteSpace(name)||name.Length>200)throw new ArgumentException("Name muss 1–200 Zeichen enthalten.");}
     private async Task<PlaylistNode[]> Scope(long rootId,CancellationToken ct)
     {
@@ -133,7 +133,7 @@ public sealed partial class Collaboration(IWorkspaceStateStore state,ITrackRepos
             if(before!=await revision(ct)){context.Response.StatusCode=409;return;}
             var root=scope.First(n=>n.Id==grant.RootId);
             var dynamicRoot=grant.Source!=null||grant.RootId==0||grant.RootId==await playlists.EnsureClubRootAsync(ct);
-            await context.Response.WriteAsJsonAsync(new CollabCatalog(current.HostId,root.Name,before,grant.RootId,grant.Rights,scope.Select(n=>new CollabNode(n.Id,n.Id==grant.RootId?null:n.ParentId,n.Name,n.NodeType==PlaylistNodeType.Folder)).ToArray(),dynamicRoot,1,grant.Id),ct);return;
+            await context.Response.WriteAsJsonAsync(new CollabCatalog(current.HostId,root.Name,before,grant.RootId,grant.Rights,scope.Select(n=>new CollabNode(n.Id,n.Id==grant.RootId?null:n.ParentId,n.Name,n.NodeType==PlaylistNodeType.Folder)).ToArray(),dynamicRoot,1,grant.Id,grant.Source?.Kind==LibraryTargetKind.Directory?"folder":"collection"),ct);return;
         }
         if(route=="/api/collab/v1/snapshot"&&HttpMethods.IsGet(context.Request.Method))
         {
@@ -147,7 +147,7 @@ public sealed partial class Collaboration(IWorkspaceStateStore state,ITrackRepos
                 {
                     var catalogNodes=(grant.Source!=null?scope:nodes).Select(n=>new CollabNode(n.Id,n.Id==grant.RootId?null:grant.RootId==0?n.ParentId??0:n.ParentId,n.Name,n.NodeType==PlaylistNodeType.Folder)).ToArray();
                     if(grant.RootId==0)catalogNodes=[new(0,null,"Gesamte Collection",true),..catalogNodes];
-                    var catalog=new CollabCatalog(current.HostId,source.Name,batch.Revision.ToString(System.Globalization.CultureInfo.InvariantCulture),grant.RootId,grant.Rights,catalogNodes,dynamicRoot,1,grant.Id);
+                    var catalog=new CollabCatalog(current.HostId,source.Name,batch.Revision.ToString(System.Globalization.CultureInfo.InvariantCulture),grant.RootId,grant.Rights,catalogNodes,dynamicRoot,1,grant.Id,source.Kind==LibraryTargetKind.Directory?"folder":"collection");
                     await CollabSnapshotProtocol.WriteAsync(context.Response.Body,new("catalog",Catalog:catalog),ct);
                 }
                 if(batch.Tracks is {} tracksBatch)

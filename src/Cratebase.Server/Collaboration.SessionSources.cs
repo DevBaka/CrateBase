@@ -11,7 +11,7 @@ public sealed partial class Collaboration
     private readonly ConcurrentDictionary<Guid,SessionAnnouncement> sessionSources=new();
     private readonly ConcurrentDictionary<long,List<SessionSource>> localSessionSources=new();
     internal readonly ConcurrentDictionary<Guid,CollabConnection> SessionPeers=new();
-    public CollabConnection[] AvailableSessionPeers=>SessionPeers.Values.OrderBy(p=>p.Name).ToArray();
+    public CollabConnection[] AvailableSessionPeers=>SessionPeers.Values.Concat(sessionSources.Values.Where(s=>s.Seen>=DateTime.UtcNow.AddSeconds(-90)).Select(s=>s.Peer with{Id=s.Source.Id,Name=s.Source.Participant+" · "+s.Source.Name})).DistinctBy(p=>p.Id).OrderBy(p=>p.Name).ToArray();
     public async Task<long> LocalSessionRootAsync(CollabConnection peer,CancellationToken ct=default)
     {
         var current=await ReadAsync(ct);return current.Mirrors.Select(m=>current.Collections.FirstOrDefault(c=>c.Id==m.CollectionId&&m.PeerId==peer.Id)).FirstOrDefault(c=>c!=null)?.RootId??SourceId("session:"+peer.Cached?.HostId+":"+peer.Cached?.RootId);

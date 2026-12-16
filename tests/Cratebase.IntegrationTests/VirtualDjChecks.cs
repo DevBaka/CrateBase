@@ -16,6 +16,7 @@ internal static class VirtualDjChecks
         new XDocument(new XElement("VirtualDJ_Database",new XAttribute("Version","8.1"),Song(a,"Alpha",.5),Song(b,"Beta",.4))).Save(database);
         var folder=Path.Combine(home,"MyLists","Techno");Directory.CreateDirectory(folder);
         var listPath=Path.Combine(folder,"Order.vdjfolder");List(b,a).Save(listPath);
+        await File.WriteAllTextAsync(Path.Combine(folder,"Broken.vdjfolder"),"<VirtualFolder><song");
         var history=Path.Combine(home,"History");Directory.CreateDirectory(history);await File.WriteAllLinesAsync(Path.Combine(history,"Session.m3u"),["#EXTM3U",a,c]);
         var parsed=VirtualDjReader.ReadDatabase(database).ToArray();
         Check(parsed.Length==2&&parsed[0].Metadata.Bpm==120&&parsed[1].Metadata.Bpm==150,"Every database Song is read and seconds-per-beat converts correctly to BPM");
@@ -25,6 +26,7 @@ internal static class VirtualDjChecks
         var root=await roots.AddOrGetAsync(music,"Music");var known=new Track{LibraryRootId=root.Id,RelativePath=Path.GetFileName(a),Title="My title",ClubReady=true,Trash=true,Rating=5};known.Id=await tracks.UpsertAsync(known);await tracks.UpdateMetadataAsync(known,["rating"]);await query.SetFlagAsync([known.Id],"club",true);await query.SetFlagAsync([known.Id],"trash",true);
         await cues.ReplaceForTrackAsync(known.Id,"imported:traktor",[new(){TrackId=known.Id,PositionMs=777,Source="imported:traktor"}]);
         var adapter=new VirtualDjLibrary(tracks,roots,playlists,cues,state);var result=await adapter.ImportAsync(database);
+        Check(result.Warnings.Any(w=>w.Contains("Broken.vdjfolder"))&&result.Lists==2,"A malformed VirtualDJ list is reported while the database and other lists still import");
         Check(result.Tracks==3&&result.Missing==2,"Import works without a file scan and retains missing and playlist-only songs");
         var existing=(await tracks.GetByIdAsync(known.Id))!;
         Check(existing.Title=="My title"&&existing.ClubReady&&existing.Trash&&existing.Rating==5&&existing.Bpm==120,"Import fills metadata gaps without overwriting local title, ratings or flags");

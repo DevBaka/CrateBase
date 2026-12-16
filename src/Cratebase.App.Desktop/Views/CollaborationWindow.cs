@@ -231,7 +231,8 @@ public sealed partial class CollaborationWindow : Window
             {
                 if(prepareSharing==null)throw new InvalidOperationException("Für gemeinsame Kopien wird die automatische Gegenverbindung benötigt.");
                 status.Text="Verbinde gemeinsame Collection und schreibgeschützte Libraries …";
-                await client.ConnectSharedAsync(connected,parsed with{GranularAccess=true},await prepareSharing(Token),receiveDirectory,Token);await changed();
+                var host=await prepareSharing(Token);var returnAccess=await CreateAccessInvitations(host.Addresses,null,"Rückfreigabe",DateTime.UtcNow.AddDays(90),returnAccessRows.Values);
+                await client.ConnectSharedAsync(connected,parsed with{GranularAccess=true},host,receiveDirectory,Token,returnAccess.Length==0?null:returnAccess);await changed();
             }
             else await client.ConnectLibraryAsync(connected,parsed,Token);
             LeaveRoom();StopAudio();ResetPersonalView();peer=connected;catalog=null;nodeId=null;rows.Clear();tree.ItemsSource=null;await Reload();await RefreshPeer();
@@ -242,6 +243,7 @@ public sealed partial class CollaborationWindow : Window
         {
             if(peer==null)return;var id=peer.Id;LeaveRoom();StopAudio();ResetPersonalView();await store.ChangeAsync(s=>s.Connections.RemoveAll(p=>p.Id==id),Token);peer=null;catalog=null;rows.Clear();tree.ItemsSource=null;await Reload();
         }),search,Do("Suchen",async()=>{offset=0;await Page();})));
+        tools.Children.Add(BuildReturnAccess());
         tools.Children.Add(BuildTagSelector());
         tools.Children.Add(peerSharedTargets);
         layout.Children.Add(tools);Grid.SetRow(peerStatus,1);layout.Children.Add(peerStatus);
