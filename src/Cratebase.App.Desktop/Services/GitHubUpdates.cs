@@ -28,9 +28,10 @@ public sealed class GitHubUpdates(HttpClient http)
   using var head=await MetadataAsync("commits/main",ct)??throw new IOException("Main-Branch nicht erreichbar.");var sha=head.RootElement.GetProperty("sha").GetString()??"";
   if(!Regex.IsMatch(sha,"^[0-9a-f]{40}$"))throw new IOException("Ungültiger Main-Commit.");
   var message=head.RootElement.GetProperty("commit").GetProperty("message").GetString()??"";
-  if(sha==currentCommit)return new(sha,message,true,null);
+  var current=sha==currentCommit;
   using var package=await MetadataAsync("releases/tags/main-"+sha,ct);var ready=package==null?null:Parse(package.RootElement,sha);
-  if(ready!=null)return new(sha,message,false,ready);
+  if(ready!=null)return new(sha,message,current,ready);
+  if(current)return new(sha,message,true,null);
   try
   {
    using var runs=await MetadataAsync("actions/workflows/main-build.yml/runs?head_sha="+sha+"&per_page=1",ct);

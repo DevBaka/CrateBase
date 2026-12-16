@@ -89,6 +89,7 @@ internal static class RecorderChecks
         Check(clubItem?.IsExpanded==true && clubItem.Items.Count==2,"Club Collection expands to show Unsorted and its own playlist");
         WorkspaceShortcutUiChecks.Run(window,player,tracks,roots,playlists,state,directory);
         DjSetupUiChecks.Run(window,state,directory);
+        UpdatesUiChecks.Run(window,state);
         vm.StartRecordingCommand.ExecuteAsync(Path.Combine(directory,"second.flac")).GetAwaiter().GetResult();
         window.Close();
         for(var i=0;i<100&&window.IsVisible;i++) {Avalonia.Threading.Dispatcher.UIThread.RunJobs();Thread.Sleep(10);}

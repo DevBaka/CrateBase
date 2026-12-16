@@ -49,7 +49,7 @@ internal static class GitHubUpdateChecks
   using var mainClient=new HttpClient(new Handler(request=>{metadataCalls++;return new(HttpStatusCode.OK){Content=new StringContent(request.RequestUri!.AbsolutePath.EndsWith("/commits/main")?JsonSerializer.Serialize(new{sha,commit=new{message="New main work"}}):mainJson)};}));
   var mainUpdater=new GitHubUpdates(mainClient);var main=await mainUpdater.CheckMainAsync(new string('b',40),default);
   Check(main is {Current:false,Package:{Channel:"main"}}&&main.Package.Commit==sha,"Main detects the exact branch commit and offers its prerelease package");
-  metadataCalls=0;Check((await mainUpdater.CheckMainAsync(sha,default)).Current&&metadataCalls==1,"Matching installed SHA is current without downloading release metadata");
+  metadataCalls=0;Check(await mainUpdater.CheckMainAsync(sha,default) is {Current:true,Package:not null}&&metadataCalls==2,"Matching installed SHA remains current and retains its exact verified package for an explicit repair download");
   using var pendingClient=new HttpClient(new Handler(request=>request.RequestUri!.AbsolutePath.EndsWith("/commits/main")?new(HttpStatusCode.OK){Content=new StringContent(JsonSerializer.Serialize(new{sha,commit=new{message="Building"}}))}:new(HttpStatusCode.NotFound)));
   Check(await new GitHubUpdates(pendingClient).CheckMainAsync(null,default) is {Current:false,Package:null},"Unbuilt main commits are detected without offering an old or unrelated package");
   foreach(var state in new[]{"in_progress","completed"})
