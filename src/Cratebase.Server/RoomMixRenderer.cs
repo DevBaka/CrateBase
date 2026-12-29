@@ -4,7 +4,7 @@ using Cratebase.Analysis;
 using Cratebase.Core.Models;
 namespace Cratebase.Server;
 public sealed record RoomMixMarkers(double StartMs,double TradeMs,double EndMs,double IncomingMs,double? GridAMs=null,double? GridBMs=null);
-public sealed record RoomMixInfo(string Key,long NextTrackId,RoomMixMarkers Markers,double Tempo,string Style,string Note,long TrackId=0,double GridAMs=0,double GridBMs=0,double BpmA=0,double BpmB=0,int OverlapBars=0,double Confidence=0,string[]? Warnings=null,VocalActivity[]? VocalsA=null,VocalActivity[]? VocalsB=null,bool RequiresReview=false,bool BeatSyncVerified=false,double[]? KickReturnsA=null,double[]? KickReturnsB=null,double? PairOffsetMs=null,double? PairDriftMs=null,double? PairCorrelation=null,double? TimingCorrectionMs=null,string? PairMethod=null,StemSection[]? SectionsA=null,StemSection[]? SectionsB=null,bool ContinuityFallback=false,TempoAnchor[]? TimingAnchors=null,double? RenderedAdvanceMs=null,double? OutgoingReleaseMs=null,string? TempoProcessor=null,double? RenderedMaxKickErrorMs=null,int? RenderedCheckedKicks=null,BassBridge[]? BassBridges=null,double? SourceMaxKickErrorMs=null,int? SourceCheckedKicks=null);
+public sealed record RoomMixInfo(string Key,long NextTrackId,RoomMixMarkers Markers,double Tempo,string Style,string Note,long TrackId=0,double GridAMs=0,double GridBMs=0,double BpmA=0,double BpmB=0,int OverlapBars=0,double Confidence=0,string[]? Warnings=null,VocalActivity[]? VocalsA=null,VocalActivity[]? VocalsB=null,bool RequiresReview=false,bool BeatSyncVerified=false,double[]? KickReturnsA=null,double[]? KickReturnsB=null,double? PairOffsetMs=null,double? PairDriftMs=null,double? PairCorrelation=null,double? TimingCorrectionMs=null,string? PairMethod=null,StemSection[]? SectionsA=null,StemSection[]? SectionsB=null,bool ContinuityFallback=false,TempoAnchor[]? TimingAnchors=null,double? RenderedAdvanceMs=null,double? OutgoingReleaseMs=null,string? TempoProcessor=null,double? RenderedMaxKickErrorMs=null,int? RenderedCheckedKicks=null,BassBridge[]? BassBridges=null,double? SourceMaxKickErrorMs=null,int? SourceCheckedKicks=null,string? FeedbackSignature=null);
 internal sealed record RoomMixResult(RoomMixInfo Info,string File,float[][] WaveA,float[][] WaveB,long DurationA,long DurationB,WaveformData? DetailA=null,WaveformData? DetailB=null,Func<CancellationToken,Task<RoomMixResult>>? Preview=null);
 internal sealed record RoomBeatAnchor(long TrackId,double GridMs,double Bpm);
 internal static partial class RoomMixRenderer
@@ -173,7 +173,7 @@ internal static partial class RoomMixRenderer
                                 var window=report.Windows[index];var evidence=GuidedKickGrid.Evidence(window,rhythm,bpm,from,to);
                                 var raw=window.SourceAudio;
                                 var covered=raw?.DrumEnvelope is {} values&&raw.DrumStartMs<=from+10&&raw.DrumStartMs+values.Length*raw.DrumStepMs>=to-10;
-                                if((forceOriginal||evidence?.Grid.Reliable!=true)&&!covered){
+                                if(forceOriginal||evidence?.Grid.Reliable!=true&&!covered){
                                     try{
                                         // Keep raw decoding local to the proposal. A distant
                                         // louder drop must not normalize away a quiet intro,
@@ -212,7 +212,7 @@ internal static partial class RoomMixRenderer
                             if(kicksA?.Grid.Reliable==true&&kicksB?.Grid.Reliable==true){var directTempo=kicksA.Grid.Bpm/kicksB.Grid.Bpm;if(directTempo is >=.94 and <=1.06){tempo=directTempo;guidedA=kicksA;guidedB=kicksB;sa=sa with{Bpm=kicksA.Grid.Bpm,GridMs=RefineEpoch(sa,kicksA.Grid)};sb=sb with{Bpm=kicksB.Grid.Bpm,GridMs=RefineEpoch(sb,kicksB.Grid)};}}
                             pairFit=Compare();
                         }
-                        if(pairFit.Reliable)
+                        if(GuidedKickGrid.CanCorrectPhase(pairFit,kicksA,kicksB))
                         {
                             var shift=pairFit.OffsetMs*tempo;var entry=plan.IncomingMs+shift;
                             if(entry>=0&&entry+(plan.EndMs-plan.StartMs)*tempo<=report.Windows[1].StartMs+report.Windows[1].StepMs*report.Windows[1].Energy.Length)
@@ -263,6 +263,15 @@ internal static partial class RoomMixRenderer
                             if(refinement!=null&&refinement.SourceEndMs<=Math.Min(b.DurationMs,report.Windows[1].StartMs+report.Windows[1].StepMs*report.Windows[1].Energy.Length)){elastic=refinement;tempo=refinement.Tempo;}
                         }
                         if(verified&&guidedA!=null&&guidedB!=null){
+                            // Separation may shift an attack even when its own
+                            // raster passes. The final timing map must use the
+                            // actual played originals whenever both are measurable,
+                            // including plans selected as alternatives above.
+                            if(rhythmA!=null&&rhythmB!=null){
+                                var originalA=await Evidence(0,rhythmA,sa.Bpm,plan.StartMs,plan.EndMs,true);
+                                var originalB=await Evidence(1,rhythmB,sb.Bpm,plan.IncomingMs,plan.IncomingMs+(plan.EndMs-plan.StartMs)*tempo,true);
+                                if(originalA?.Source=="source-audio"&&originalB?.Source=="source-audio"&&originalA.Grid.Reliable&&originalB.Grid.Reliable){guidedA=originalA;guidedB=originalB;}
+                            }
                             var alignment=KickAlignmentProof.Measure(guidedA,guidedB,plan.StartMs,plan.EndMs,plan.IncomingMs,tempo,elastic);
                             if(!alignment.Aligned){
                                 var lastAlignedKick=guidedA.TimesMs.Where(t=>t<plan.EndMs).DefaultIfEmpty(plan.StartMs).Max();
@@ -356,7 +365,11 @@ internal static partial class RoomMixRenderer
                             measured=await RenderAndCheck();note+=$" · lokale Audio-Nachberechnung {correctionPass+1}";
                         }
                     }
-                    note+=renderProfile==OfflineTempoProfile.Percussive?" · R2-Percussion nach R3-Prüfung":" · R3";
+                    if(!WithinBudget(measured)&&alignmentProof?.Aligned==true){
+                        renderProfile=OfflineTempoProfile.SampleRate;processorAnchors=null;measured=await RenderAndCheck();
+                        note+=" · Samplegenaues Varispeed als Alternative; Tonhöhe folgt der begrenzten Tempoanpassung";
+                    }
+                    note+=renderProfile==OfflineTempoProfile.SampleRate?" · Varispeed":renderProfile==OfflineTempoProfile.Percussive?" · R2-Percussion nach R3-Prüfung":" · R3";
                     renderProof=measured;
                     if(measured.CheckedKicks>0)note+=$" · Tempoverarbeitung: {measured.CheckedKicks} Attacken geprüft, größte zusätzliche Abweichung {measured.MaxLocalErrorMs:0.#} ms";
                     if(!WithinBudget(measured)){verified=false;requiresReview=true;warnings.Add($"Gerendertes Audio nicht sicher synchron: Versatz {measured.AdvanceMs:0.#} ms, Streuung {measured.SpreadMs:0.#} ms, Ähnlichkeit zum Original {measured.Correlation:P0}, größter lokaler Kick-Versatz {measured.MaxLocalErrorMs:0.#} ms ({measured.CheckedKicks} geprüft).");}
@@ -397,6 +410,9 @@ internal static partial class RoomMixRenderer
             key=Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(key+"|offline-verified-v3|"+renderProfile+"|"+graph+"|"+System.Text.Json.JsonSerializer.Serialize(new{Intended=anchors,Processor=processorAnchors}))));
             var output=Path.Combine(directory,key+".flac");var part=output+".part";
             var info=new RoomMixInfo(key,b.Id,markers,tempo,smooth?"smooth":"short",note,a.Id,sa.GridMs,sb.GridMs,sa.Bpm,sb.Bpm,plan.OverlapBars,plan.Confidence,warnings.ToArray(),vocalsA,vocalsB,requiresReview,verified,kickReturnsA,kickReturnsB,pairFit?.OffsetMs,pairFit?.DriftMs,pairFit?.Correlation,timingCorrection,pairFit?.Method,sectionsA,sectionsB,TimingAnchors:anchors.Count>=24?anchors.ToArray():null,RenderedAdvanceMs:renderedAdvance,OutgoingReleaseMs:outgoingRelease,TempoProcessor:tempoInput==null?null:renderProfile.ToString(),RenderedMaxKickErrorMs:renderProof?.MaxLocalErrorMs,RenderedCheckedKicks:renderProof?.CheckedKicks,BassBridges:plan.BassBridges?.ToArray(),SourceMaxKickErrorMs:alignmentProof!=null&&double.IsFinite(alignmentProof.MaxErrorMs)?alignmentProof.MaxErrorMs:null,SourceCheckedKicks:alignmentProof?.Checked);
+            var feedbackSignature=TransitionFeedbackStore.Signature(info,fileA,fileB);info=info with{FeedbackSignature=feedbackSignature};
+            try{if(await new TransitionFeedbackStore(TransitionFeedbackStore.DefaultDirectory).IsRejectedAsync(feedbackSignature,ct))info=info with{RequiresReview=true,Warnings=(info.Warnings??[]).Append("Diese konkrete Mix-Version wurde als fehlgeschlagen gemeldet; vor erneutem Einsatz korrigieren und nachprüfen.").ToArray()};}
+            catch(Exception ex) when(ex is IOException or System.Text.Json.JsonException){info=info with{Warnings=(info.Warnings??[]).Append("Lokale Übergangsbewertungen nicht lesbar; die unabhängige Audio-/Sync-Prüfung bleibt aktiv.").ToArray()};}
             if(!File.Exists(output))
             {
                 var processInfo=new ProcessStartInfo(ffmpeg){UseShellExecute=false,CreateNoWindow=true,RedirectStandardError=true,RedirectStandardOutput=true};

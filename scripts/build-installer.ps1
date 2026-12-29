@@ -13,6 +13,8 @@ $dirty=$false;if(Get-Command git -ErrorAction SilentlyContinue){$dirty= [bool](&
 @{build=$build;repository='DevBaka/CrateBase';commit=$CommitSha;channel=$Channel;dirty=$dirty}|ConvertTo-Json|Set-Content -LiteralPath (Join-Path $package 'payload\desktop\cratebase-build.json') -Encoding UTF8
 if(-not $DesktopOnly){Copy-Item -LiteralPath $ApkPath -Destination (Join-Path $package 'payload\android\Cratebase.apk')}
 Copy-Item -LiteralPath (Join-Path $repo 'installer.bat') -Destination $package
+$streamDeck=Join-Path $repo 'dist\com.cratebase.player.streamDeckPlugin'
+if(Test-Path -LiteralPath $streamDeck){Copy-Item -LiteralPath $streamDeck -Destination (Join-Path $package 'Cratebase.streamDeckPlugin')}
 foreach($script in @('install-cratebase.ps1','bootstrap-windows.ps1','setup_windows.py')){Copy-Item -LiteralPath (Join-Path $PSScriptRoot $script) -Destination (Join-Path $package 'scripts')}
 $payload=[IO.Path]::GetFullPath((Join-Path $package 'payload'))
 $files=@(Get-ChildItem -LiteralPath $payload -File -Recurse|ForEach-Object{@{path=$_.FullName.Substring($payload.Length+1).Replace('\','/');sha256=(Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash}})

@@ -57,6 +57,20 @@ internal static class AutomixDspChecks
         var ffmpeg=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"Cratebase","tools","ffmpeg.exe");
         var ta=new Track{Id=1,Bpm=120,DurationMs=30000,GenreRaw="Techno"};var tb=new Track{Id=2,Bpm=120,DurationMs=30000,GenreRaw="Techno"};
         var mix=await RoomMixRenderer.Prepare("spectral-regression",dir,a,b,ta,tb,"genre",new(10000,16000,22000,1000),ffmpeg,CancellationToken.None);
+        var oldFeedbackData=Environment.GetEnvironmentVariable("CRATEBASE_DATA_DIR");Environment.SetEnvironmentVariable("CRATEBASE_DATA_DIR",Path.Combine(dir,"feedback-data"));
+        try{
+            var feedbackStore=new TransitionFeedbackStore(TransitionFeedbackStore.DefaultDirectory);
+            var observation=new ObservedTransition(Guid.NewGuid(),1,DateTime.UtcNow,ta.Id,tb.Id,"A","","B","","Fixture","dj",17000,mix.Info,mix.File,"Audible",false);
+            var report=new TransitionFeedback(Guid.NewGuid(),DateTime.UtcNow,observation,false,"Offbeat","Fixture report",mix.Info.FeedbackSignature??throw new Exception("Rendered plan lacks its feedback signature"),[]);
+            await feedbackStore.SaveAsync(report);
+            var blocked=await RoomMixRenderer.Prepare("spectral-regression",dir,a,b,ta,tb,"genre",new(10000,16000,22000,1000),ffmpeg,CancellationToken.None);
+            if(!blocked.Info.RequiresReview||!blocked.Info.Warnings!.Any(w=>w.Contains("fehlgeschlagen gemeldet")))throw new Exception("A cached failed recipe regained automatic release");
+            var clips=await feedbackStore.SaveClipsAsync(report,ffmpeg);if(clips.Length!=3||clips.Any(p=>!File.Exists(p)||new FileInfo(p).Length<100))throw new Exception("Local excerpts of the exact rendered audio were not saved");
+            await feedbackStore.SaveAsync(report with{Good=true,ReportedUtc=DateTime.UtcNow.AddSeconds(1),Clips=clips});
+            var accepted=await RoomMixRenderer.Prepare("spectral-regression",dir,a,b,ta,tb,"genre",new(10000,16000,22000,1000),ffmpeg,CancellationToken.None);
+            if(accepted.Info.RequiresReview!=mix.Info.RequiresReview)throw new Exception("Explicitly good replay did not restore the original independent audio verdict");
+            Console.WriteLine("PASS: Cached failed mix needs review; three local excerpts preserve its rendered audio; a good replay clears only the feedback veto");
+        }finally{Environment.SetEnvironmentVariable("CRATEBASE_DATA_DIR",oldFeedbackData);}
         async Task<byte[]> Decode(string file)
         {
             var info=new ProcessStartInfo(ffmpeg){UseShellExecute=false,CreateNoWindow=true,RedirectStandardOutput=true,RedirectStandardError=true};foreach(var arg in new[]{"-nostdin","-v","error","-i",file,"-ac","1","-ar","44100","-f","f32le","pipe:1"})info.ArgumentList.Add(arg);

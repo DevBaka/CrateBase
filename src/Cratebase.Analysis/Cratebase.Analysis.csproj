@@ -5,6 +5,7 @@
     <EmbeddedResource Include="Scripts\history_match.py" />
     <EmbeddedResource Include="Scripts\stem_probe.py" />
     <EmbeddedResource Include="Scripts\beat_probe.py" />
+    <EmbeddedResource Include="Scripts\music_discovery.py" />
   </ItemGroup>
 
   <PropertyGroup>

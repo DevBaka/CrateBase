@@ -3,7 +3,7 @@ using System.Globalization;
 namespace Cratebase.Analysis;
 
 public sealed record TempoAnchor(double SourceMs,double TargetMs);
-public enum OfflineTempoProfile { Fine, Percussive }
+public enum OfflineTempoProfile { Fine, Percussive, SampleRate }
 
 /// <summary>Two-pass offline timing, with measured kick anchors when available.</summary>
 public static class OfflineTempoRenderer
@@ -12,6 +12,7 @@ public static class OfflineTempoRenderer
     public static async Task RenderAsync(string ffmpeg,string executable,string source,string output,double entryMs,double durationMs,double tempo,IReadOnlyList<TempoAnchor>? anchors,CancellationToken ct,OfflineTempoProfile profile=OfflineTempoProfile.Fine)
     {
         if(!double.IsFinite(entryMs)||!double.IsFinite(durationMs)||!double.IsFinite(tempo)||entryMs<0||durationMs<500||tempo is <.94 or >1.06)throw new ArgumentException("Ungültiges Offline-Tempo-Fenster.");
+        if(profile==OfflineTempoProfile.SampleRate){await SampleRateTempoRenderer.RenderAsync(ffmpeg,source,output,entryMs,durationMs,tempo,anchors,ct);return;}
         var input=output+".input.wav";var map=output+".map.txt";
         string N(double value)=>value.ToString("0.#########",CultureInfo.InvariantCulture);
         try

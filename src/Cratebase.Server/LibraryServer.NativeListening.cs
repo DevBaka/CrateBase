@@ -3,6 +3,8 @@ using Microsoft.AspNetCore.Http;
 namespace Cratebase.Server;
 public sealed partial class LibraryServer
 {
+    public async Task<DiscoverySnapshot> DiscoverMusicAsync(long root,DiscoveryCommand? command=null,CancellationToken ct=default){await EnsureNativeClientAsync(ct);return await Collaboration!.DesktopDiscoveryAsync(root,command??new(),activeSettings!,_cache,()=>Notify(),ct);}
+    public async Task<ListeningRoomChoice[]> DiscoveryRoomsAsync(CancellationToken ct=default){await EnsureNativeClientAsync(ct);return await Collaboration!.ListeningRoomsAsync(ct);}
     public async Task<CollabRoomState> ReadListeningRoomAsync(long root,CollabRoomCommand? command=null,CancellationToken ct=default){await EnsureNativeClientAsync(ct);return await Collaboration!.NativeRoomAsync(_cache,activeSettings!,command,ct,root);}
     public async Task PlayListeningSourceAsync(long id,Cratebase.Core.Models.TrackQuery query,CancellationToken ct=default,long? resolvedFromId=null)
     {await EnsureNativeClientAsync(ct);var settings=activeSettings!;var root=Collaboration!.DesktopRoomRoot;var room=await Collaboration.NativeRoomAsync(_cache,settings,null,ct,root);await Collaboration.NativePlayAsync(new(id,query,room.PlaybackMode=="off"?"order":room.PlaybackMode,ResolvedFromId:resolvedFromId),_cache,settings,ct,root);}

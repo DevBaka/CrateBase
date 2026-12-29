@@ -53,6 +53,7 @@ public sealed partial class SetPlanningView : UserControl, IDisposable
     private readonly Deck _a;
     private readonly Deck _b;
     private readonly List<Button> _workButtons=[];
+    private readonly CheckBox _includeResolvedFeedback=new(){Name="FeedbackIncludeResolved",Content="Bestätigte Nachtests einbeziehen",IsChecked=false};
     private readonly Button _planCancel=new() {Content="Auftrag abbrechen",IsVisible=false};
     private List<SetPlan> _saved=[];
     private SetPlan _plan=new();
@@ -83,6 +84,8 @@ public sealed partial class SetPlanningView : UserControl, IDisposable
         tools.Children.Add(new TextBlock{Text="Energieverlauf",VerticalAlignment=VerticalAlignment.Center});tools.Children.Add(_energyFlow);
         layout.Children.Add(tools);
         tools.Children.Add(Work("Session-Histories …",HistoriesAsync));
+        tools.Children.Add(Work("Übergangs-Nachtests",CreateFeedbackRetestsAsync));
+        tools.Children.Add(_includeResolvedFeedback);
         _planCancel.Click+=(_,_)=>_job?.Cancel();tools.Children.Add(_planCancel);
         _plans.ItemTemplate=new FuncDataTemplate<SetPlan>((p,_)=>new TextBlock {Text=p?.Name});
         _plans.SelectionChanged+=async(_,_)=>{if(!_rebuilding&&_plans.SelectedItem is SetPlan plan)await Run(async()=>{await SaveCurrentAsync();_plan=plan;RefreshPicker();await LoadRowsAsync();});};

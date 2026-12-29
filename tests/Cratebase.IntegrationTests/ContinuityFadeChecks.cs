@@ -15,6 +15,9 @@ internal static class ContinuityFadeChecks
   Check(slow.OutgoingGain[0].Gain==1&&slow.OutgoingGain[^1].Gain==0&&slow.OutgoingGain.All(p=>double.IsFinite(p.Gain)&&p.Gain is >=0 and <=1),"Gain automation stays bounded and ends fully on the incoming track");
   var late=ContinuityFadePlanner.Plan(a,build,55000);Check(late.StartMs>=55000&&late.OverlapMs is >=1000 and <=3000&&Math.Abs(late.IncomingMs+late.OverlapMs-slow.IncomingMs-slow.OverlapMs)<1,"Late preparation shortens the fade and skips the quiet part instead of missing its deadline");
   var tail=ContinuityFadePlanner.Plan(a,build,59000);Check(tail.StartMs>=59000&&tail.OverlapMs>=1000&&tail.EndMs<=a.DurationMs,"A late request inside an already quiet outro still schedules within the remaining original audio");
+  var emergency=ContinuityFadePlanner.SingleRhythm(a,instant,120,128);
+  double Gain(FadeGain[] points,double t){for(var i=1;i<points.Length;i++)if(t<=points[i].TimeMs){var x=points[i-1];var y=points[i];return x.Gain+(y.Gain-x.Gain)*(t-x.TimeMs)/(y.TimeMs-x.TimeMs);}return points[^1].Gain;}
+  Check(emergency.BeatOverlapAvoided&&Enumerable.Range(0,501).All(t=>Gain(emergency.OutgoingGain,t)*Gain(emergency.IncomingGain!,t)==0),"An unverified rhythmic emergency never sums two unsynchronized drum tracks");
  }
  private static void Check(bool value,string label){if(!value)throw new Exception(label);Console.WriteLine("PASS: "+label);}
 }

@@ -11,7 +11,7 @@ namespace Cratebase.Tagging;
 /// </summary>
 public sealed class TagLibTagReader : ITagReader
 {
-    private static readonly string[] SupportedExtensions = [".mp3", ".flac", ".wav", ".aiff", ".aif", ".m4a", ".ogg"];
+    private static readonly string[] SupportedExtensions = [".mp3", ".flac", ".wav", ".aiff", ".aif", ".m4a", ".ogg", ".opus"];
 
     public bool CanRead(string filePath) =>
         SupportedExtensions.Contains(Path.GetExtension(filePath), StringComparer.OrdinalIgnoreCase);

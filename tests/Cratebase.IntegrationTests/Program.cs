@@ -8,6 +8,10 @@ using Cratebase.Data.Repositories;
 using Cratebase.Import;
 using Cratebase.Scanning;
 using Cratebase.Tagging;
+if(args.Contains("--music-discovery-live-checks")){await MusicDiscoveryChecks.LiveAsync();return;}
+if(args.Contains("--music-discovery-checks")){MusicDiscoveryChecks.Run();await CollabWebChecks.RunAsync(discovery:true);return;}
+if(args.Contains("--streamdeck-checks")){await StreamDeckChecks.RunAsync();return;}
+if(args.Contains("--transition-feedback-checks")){await TransitionFeedbackChecks.RunAsync();return;}
 if(args.Contains("--visualizer-ui-checks")){VisualizerUiChecks.Run();return;}
 if(args.Contains("--default-radio-source-checks")){await CollabWebChecks.RunAsync(defaultRadio:true);return;}
 if(args.Contains("--radio-source-selection-checks")){await CollabWebChecks.RunAsync(radioSelection:true);return;}
@@ -75,6 +79,7 @@ if(args.Length==2&&args[0]=="--real-continuity-handoff"){await CollabWebChecks.R
 if(args.Length==2&&args[0]=="--real-radio-handoff"){await CollabWebChecks.RunAsync(realSequenceManifest:args[1],realSequenceSingle:true);return;}
 if(args.Length is 2 or 3&&args[0]=="--real-radio-preparation"){await CollabWebChecks.RunAsync(realSequenceManifest:args[1],realSequenceGroup:args.Length==3?args[2]:"House",realSequencePrepareOnly:true);return;}
 if(args.Contains("--autonomous-continuity-checks")){await AutonomousContinuityChecks.RunAsync();return;}
+if(args.Contains("--rhythmic-continuity-checks")){await AutonomousContinuityChecks.RunAsync(rhythmic:true);return;}
 if(args.Contains("--elastic-tempo-audio-checks")){await OfflineTempoChecks.RunAsync(true,35);return;}
 if(args.Contains("--elastic-kick-checks")){ElasticKickChecks.Run();return;}
 if(args.Contains("--dj-learning-checks")){await DjLearningChecks.RunAsync();return;}
@@ -82,6 +87,7 @@ if(args.Length==4&&args[0]=="--rendered-kick-check"){await RenderedKickChecks.Ru
 if(args.Contains("--rhythm-checks")){RhythmChecks.Run();return;}
 if(args.Contains("--stem-window-cache-checks")){await StemWindowCacheChecks.RunAsync();return;}
 if(args.Contains("--offline-tempo-checks")){await OfflineTempoChecks.RunAsync(args.Contains("--same-tempo"));return;}
+if(args.Contains("--sample-rate-tempo-checks")){await OfflineTempoChecks.RunAsync(profile:Cratebase.Analysis.OfflineTempoProfile.SampleRate);return;}
 if(args.Contains("--dj-candidate-checks")){await DjCandidateChecks.RunAsync();return;}
 if(args.Length is 2 or 3&&args[0]=="--continuous-room-soak"){await ContinuousRoomChecks.SoakAsync(int.Parse(args[1]),args.Contains("--scheduled"));return;}
 if(args.Contains("--install-rhythm-runtime")){await new Cratebase.Analysis.ManagedRhythmRuntime(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"Cratebase"),new Cratebase.Server.ServerSettings().FfmpegPath).InstallAsync(new Progress<string>(Console.WriteLine),CancellationToken.None);return;}

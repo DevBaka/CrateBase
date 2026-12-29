@@ -47,6 +47,7 @@ public sealed partial class WorkspaceWindow
         var timer=new DispatcherTimer{Interval=TimeSpan.FromSeconds(3)};var busy=false;
         timer.Tick+=async(_,_)=>{if(busy||_closing)return;busy=true;try{if(_player.FollowingRoom&&_server?.Collaboration?.DesktopRoomRoot is {} activeRoot){var state=await _server.ReadListeningRoomAsync(activeRoot);modeButton.Content=DesktopAutomixPreference.Label(state.PlaybackMode);}else{var pref=await DesktopAutomixPreference.ReadAsync(_state);modeButton.Content=DesktopAutomixPreference.Label(pref.Enabled?pref.Mode:_settings.ShufflePlayback?"shuffle":"order");}var choices=_server?.Collaboration==null?[]:await _server.Collaboration.ListeningRoomsAsync();listeningModeButton.Content=_player.FollowingRoom?"Shared Session ▾":$"Solo · {choices.Length} Raum/Räume ▾";}catch(Exception){listeningModeButton.Content="Solo / offline ▾";}finally{busy=false;}};timer.Start();Closed+=(_,_)=>timer.Stop();
         panel.Children.Add(listeningModeButton);panel.Children.Add(listeningPublic);
+        var failed=Button("Übergang fehlgeschlagen",ReportTransitionAsync);failed.Name="ReportFailedTransition";failed.FontSize=10;failed.Padding=new Avalonia.Thickness(5,4);failed.HorizontalAlignment=HorizontalAlignment.Stretch;ToolTip.SetTip(failed,"Aktuellen gestarteten oder zuletzt gehörten Übergang festhalten und bewerten");panel.Children.Add(failed);
     }
     private sealed record DeviceChoice(string Id,string Name){public override string ToString()=>Name;}
     private async Task OpenListeningSessionMenuAsync()

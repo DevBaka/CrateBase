@@ -90,10 +90,16 @@ internal static class RecorderChecks
         WorkspaceShortcutUiChecks.Run(window,player,tracks,roots,playlists,state,directory);
         DjSetupUiChecks.Run(window,state,directory);
         UpdatesUiChecks.Run(window,state);
+        StreamDeckUiChecks.Run(window,player,tracks,playlists,new LibraryQuery(factory));
+        MusicDiscoveryChecks.RunUi(server,state);
+        TransitionFeedbackUiChecks.Run(window,planner,server,tracks,roots,directory,shared.RootId);
+        MiniPlayerUiChecks.Run(window,player,state,tracks);
         vm.StartRecordingCommand.ExecuteAsync(Path.Combine(directory,"second.flac")).GetAwaiter().GetResult();
         window.Close();
         for(var i=0;i<100&&window.IsVisible;i++) {Avalonia.Threading.Dispatcher.UIThread.RunJobs();Thread.Sleep(10);}
         Check(!window.IsVisible && !engine.IsRecording && engine.Stops==2,"Closing the workspace finalizes an active recorder session");
+        Check(typeof(WorkspaceWindow).GetField("_miniPlayer",System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic)!.GetValue(window)==null,"Main-window shutdown closes the independent mini-player");
+        using(var mini=System.Text.Json.JsonDocument.Parse(state.ReadAsync("mini-player-v1").GetAwaiter().GetResult()!))Check(mini.RootElement.GetProperty("Reopen").GetBoolean(),"An open pop-out is remembered for the next application startup");
     }
     private static void Check(bool condition,string text)
     { if(!condition) throw new Exception(text); Console.WriteLine("PASS: "+text); }

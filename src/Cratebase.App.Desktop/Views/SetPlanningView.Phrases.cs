@@ -30,6 +30,7 @@ public sealed partial class SetPlanningView
     }
     private async Task AnalyzeSetAsync(bool reorder)
     {
+        if(reorder&&_plan.IsFeedbackRetest)throw new InvalidOperationException("Dieses Set enthält feste Fehlerpaare. Mit ‚Phrasen analysieren‘ prüfen; automatisches Umordnen würde A→B aufbrechen.");
         await ApplyMarkersAsync();
         var tracks=await _tracks.GetByIdsAsync(_plan.Entries.Select(e=>e.TrackId).ToArray(),Token);
         if(tracks.Count<2)throw new InvalidOperationException("Mindestens zwei Tracks ins Set ziehen oder eine Playlist über den Browser hinzufügen.");
@@ -55,11 +56,12 @@ public sealed partial class SetPlanningView
         }
         var ordered=reorder?await Task.Run(()=>ElectronicPhraseAnalyzer.Order(tracks,analyzed,Options(),Token),Token):_plan.Entries.Select(e=>tracks.Single(t=>t.Id==e.TrackId)).ToArray();
         if(reorder&&ordered.Count!=tracks.Count)throw new InvalidOperationException("Nicht alle Tracks passen zu BPM-/Genre-Grenzen. Grenzen anpassen oder nur Übergänge analysieren; die Reihenfolge bleibt erhalten.");
-        var manualGrids=_plan.Entries.ToDictionary(e=>e.TrackId,e=>e.BeatGridOverrideMs);
-        var notes=_plan.Entries.ToDictionary(e=>e.TrackId,e=>e.Note);
+        var manualGrids=_plan.Entries.GroupBy(e=>e.TrackId).ToDictionary(g=>g.Key,g=>g.First().BeatGridOverrideMs);
+        var notes=_plan.Entries.Select(e=>e.Note).ToArray();
+        var notesById=_plan.Entries.GroupBy(e=>e.TrackId).ToDictionary(g=>g.Key,g=>g.First().Note);
         var entries=ordered.Select(t=>new SetPlanEntry {TrackId=t.Id,BeatGridOverrideMs=manualGrids.GetValueOrDefault(t.Id),PlayMs=0,BassTradeMs=Math.Max(0,t.DurationMs-1),FadeOutMs=t.DurationMs,MixInMs=0,PhraseGridMs=analyzed[t.Id].GridMs,PhrasePositionsMs=analyzed[t.Id].Phrases.Select(p=>p.PositionMs).ToArray()}).ToList();
         for(var i=0;i<ordered.Count-1;i++)ElectronicPhraseAnalyzer.PlanPair(ordered[i],ordered[i+1],analyzed[ordered[i].Id],analyzed[ordered[i+1].Id],entries[i],entries[i+1]);
-        foreach(var entry in entries)if(notes.GetValueOrDefault(entry.TrackId) is {Length:>0} note)entry.Note=note;
+        for(var i=0;i<entries.Count;i++){var note=reorder?notesById.GetValueOrDefault(entries[i].TrackId):i<notes.Length?notes[i]:null;if(!string.IsNullOrEmpty(note))entries[i].Note=note;}
         Token.ThrowIfCancellationRequested();foreach(var pair in analyzed)_structures[pair.Key]=pair.Value;
         _plan.Entries=entries;await SaveCurrentAsync();await LoadRowsAsync();
         _status("Phrasen und Übergänge geplant. 4/4-Raster mit 8/16/32-Takt-Kandidaten; geschätzte Raster und Übergänge bitte vorhören. Traktor-Cues bleiben erhalten.");

@@ -3,7 +3,7 @@ using Cratebase.Analysis;
 
 internal static class OfflineTempoChecks
 {
-    public static async Task RunAsync(bool sameTempo=false,double wobble=10)
+    public static async Task RunAsync(bool sameTempo=false,double wobble=10,OfflineTempoProfile profile=OfflineTempoProfile.Fine)
     {
         const int rate=44100;var tempo=sameTempo?1:120d/121;
         var directory=Path.Combine(Path.GetTempPath(),"Cratebase-offline-warp-"+Guid.NewGuid().ToString("N"));Directory.CreateDirectory(directory);
@@ -24,7 +24,7 @@ internal static class OfflineTempoChecks
         }
         var data=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"Cratebase");var ffmpeg=Path.Combine(data,"tools","ffmpeg.exe");
         var executable=await new ManagedRubberBandRuntime(data).EnsureAsync(default);
-        await OfflineTempoRenderer.RenderAsync(ffmpeg,executable,source,output,0,40000,tempo,anchors,default);
+        await OfflineTempoRenderer.RenderAsync(ffmpeg,executable,source,output,0,40000,tempo,anchors,default,profile);
         var start=new ProcessStartInfo(ffmpeg){UseShellExecute=false,CreateNoWindow=true,RedirectStandardOutput=true,RedirectStandardError=true};foreach(var arg in new[]{"-nostdin","-v","error","-i",output,"-af","highpass=f=1500","-ac","1","-f","f32le","pipe:1"})start.ArgumentList.Add(arg);
         using var decode=Process.Start(start)!;var errors=decode.StandardError.ReadToEndAsync();using var buffer=new MemoryStream();await decode.StandardOutput.BaseStream.CopyToAsync(buffer);await decode.WaitForExitAsync();if(decode.ExitCode!=0)throw new Exception(await errors);var bytes=buffer.ToArray();
         var offsets=new List<double>();
@@ -35,7 +35,7 @@ internal static class OfflineTempoChecks
             if(amplitude<.02)throw new Exception("An anchored transient disappeared");offsets.Add((best-expected)*1000/rate);
         }
         Console.WriteLine($"Actual mapped transient offsets: {offsets.Min():0.00} .. {offsets.Max():0.00} ms");
-        if(offsets.Any(e=>Math.Abs(e)>10))throw new Exception("Offline keyframe rendering did not retain the measured kick anchors");
+        if(offsets.Any(e=>Math.Abs(e)>(profile==OfflineTempoProfile.SampleRate?1:10)))throw new Exception("Offline keyframe rendering did not retain the measured kick anchors");
         Console.WriteLine("PASS: Actual offline audio maps locally varying kick times onto a steady target beat across 37 seconds, with bass and offbeat percussion present");
         if(Directory.EnumerateFiles(directory,"*.input.wav").Any()||Directory.EnumerateFiles(directory,"*.map.txt").Any())throw new Exception("Temporary offline buffers were retained");
         Console.WriteLine("PASS: Offline processor removes its private intermediate files. Fixture: "+directory);

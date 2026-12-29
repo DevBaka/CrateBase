@@ -5,6 +5,11 @@ public sealed record GuidedKickEvidence(LocalBeatEstimate Grid,double[] TimesMs,
 /// is fitted from the separated audio attacks, not quantized model frame times.</summary>
 public static class GuidedKickGrid
 {
+    // Permission to attempt a bounded phase correction, never permission to play.
+    // Final A/B attack and rendered-audio proofs remain separate requirements.
+    public static bool CanCorrectPhase(BeatPairFit fit,GuidedKickEvidence? a,GuidedKickEvidence? b)=>
+        double.IsFinite(fit.OffsetMs)&&Math.Abs(fit.OffsetMs)<=40&&(fit.Reliable||
+        a?.Grid.Reliable==true&&b?.Grid.Reliable==true&&fit.Method=="guided-kick-events"&&fit.Correlation>=.85&&fit.DriftMs is >=0 and <=40);
     public static LocalBeatEstimate? Fit(StemEnergyWindow window,TrackRhythm rhythm,double expected,double from,double to)
         => Evidence(window,rhythm,expected,from,to)?.Grid;
     public static GuidedKickEvidence? Evidence(StemEnergyWindow window,TrackRhythm rhythm,double expected,double from,double to)

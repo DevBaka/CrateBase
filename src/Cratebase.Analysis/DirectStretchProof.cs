@@ -4,6 +4,10 @@ namespace Cratebase.Analysis;
 public static class DirectStretchProof{
  public static async Task<StemEnergyWindow> ReadAudioRhythmAsync(string ffmpeg,string source,double from,double to,CancellationToken ct){
   if(!double.IsFinite(from)||!double.IsFinite(to)||from<0||to<=from)throw new ArgumentException("Ungültiger Audioausschnitt.");
+  // Use one track-relative analysis lattice. Starting the 44-sample RMS
+  // buckets at each arbitrary slice changes their phase and can select a
+  // neighbouring kick-body cycle instead of the same original attack.
+  from=Math.Floor(from*44100/44000)*44000/44100;
   var audio=await Decode(ffmpeg,source,from,to-from,ct);
   return audio with{StartMs=from,DrumStartMs=audio.DrumStartMs+from};
  }

@@ -8,6 +8,7 @@ public sealed partial class Collaboration
 {
     internal async Task StopRoomsAsync()
     {
+        await StopDiscoveryAsync();
         foreach(var root in localSessionSources.Keys)await RemoveLocalSessionSourcesAsync(root);
         Task[] pending;
         await roomGate.WaitAsync();try{foreach(var pair in rooms)await SaveRoomResume(pair.Key,pair.Value,true);foreach(var archive in archives.Values)archive.Cancel.Cancel();foreach(var job in linkJobs.Values)job.Cancel.Cancel();foreach(var room in rooms.Values){room.Source?.ShuffleCancel?.Cancel();room.MixCancel?.Cancel();room.AdvisorCancel?.Cancel();}pending=rooms.Values.Where(r=>r.MixJob!=null).Select(r=>(Task)r.MixJob!).Concat(linkJobs.Values.Where(j=>j.Task!=null).Select(j=>j.Task!)).Concat(archives.Values.Where(j=>j.Task!=null).Select(j=>j.Task!)).ToArray();rooms.Clear();roomSources.Clear();}finally{roomGate.Release();}
@@ -66,7 +67,7 @@ public sealed partial class Collaboration
             room.MixJob=Task.Run(()=>RoomMixRenderer.PrepareContinuity(fallbackKey,fallbackDirectory,sourceA,sourceB,a,b,settings.FfmpegPath,fallbackToken,()=>{
                 var position=room.Position(DateTime.UtcNow);
                 return position+(room.Playing?Math.Min(6000,Math.Max(1000,a.DurationMs-position-2000)):1000);
-            }));
+            },requireSingleRhythm:room.Mode=="dj"));
             room.MixSelectionNote="DJ-Automatik: kein weiterer bestätigter langer Mix; pegelgeführte Überblendung wird vorbereitet.";return;
         }
 
@@ -85,7 +86,7 @@ public sealed partial class Collaboration
         var localRoots=await roots.GetAllAsync(ct);
         string PathFor(Track t)=>LibraryServer.ContainedPath(localRoots.First(r=>r.Id==t.LibraryRootId).Path,t.RelativePath);
         var pa=PathFor(a);var pb=PathFor(b);var fa=new FileInfo(pa);var fb=new FileInfo(pb);
-        var key=Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes($"mix-v47-source-transients-and-phrase-context|{pa}|{pb}|{a.Id}|{b.Id}|{a.Bpm}|{b.Bpm}|{a.DurationMs}|{b.DurationMs}|{fa.Length}|{fa.LastWriteTimeUtc.Ticks}|{fb.Length}|{fb.LastWriteTimeUtc.Ticks}|{room.MixStyle}|{room.DjSettings.StemAnalysis}|{settings.AutoStemBeatSync}|{room.DjSettings.OverlapBars}|{room.EarliestMixStart}|{JsonSerializer.Serialize(room.Markers)}|{JsonSerializer.Serialize(room.BeatAnchor)}")));
+        var key=Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes($"mix-v48-varispeed-and-single-rhythm-fallback|{pa}|{pb}|{a.Id}|{b.Id}|{a.Bpm}|{b.Bpm}|{a.DurationMs}|{b.DurationMs}|{fa.Length}|{fa.LastWriteTimeUtc.Ticks}|{fb.Length}|{fb.LastWriteTimeUtc.Ticks}|{room.MixStyle}|{room.DjSettings.StemAnalysis}|{settings.AutoStemBeatSync}|{room.DjSettings.OverlapBars}|{room.EarliestMixStart}|{JsonSerializer.Serialize(room.Markers)}|{JsonSerializer.Serialize(room.BeatAnchor)}")));
         if(key!=room.MixKey)
         {
             room.ApprovedMixKey=null;

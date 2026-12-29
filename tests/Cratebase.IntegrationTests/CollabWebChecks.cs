@@ -12,7 +12,7 @@ using Cratebase.Tagging;
 
 internal static class CollabWebChecks
 {
-    public static async Task RunAsync(bool visualizer=false,bool tagFeatures=false,bool unreadableAudio=false,bool serve=false,bool download=false,bool radio=false,bool radioMix=false,bool radioSequence=false,string? realSequenceManifest=null,string realSequenceGroup="House",bool realSequencePrepareOnly=false,bool resume=false,bool lateMix=false,bool realSequenceSingle=false,bool realSequenceContinuity=false,bool hostTransient=false,bool sourceCycle=false,bool sourceCycleAudio=false,bool radioTransient=false,bool radioSelection=false,bool defaultRadio=false)
+    public static async Task RunAsync(bool visualizer=false,bool tagFeatures=false,bool unreadableAudio=false,bool serve=false,bool download=false,bool radio=false,bool radioMix=false,bool radioSequence=false,string? realSequenceManifest=null,string realSequenceGroup="House",bool realSequencePrepareOnly=false,bool resume=false,bool lateMix=false,bool realSequenceSingle=false,bool realSequenceContinuity=false,bool hostTransient=false,bool sourceCycle=false,bool sourceCycleAudio=false,bool radioTransient=false,bool radioSelection=false,bool defaultRadio=false,bool discovery=false)
     {
         var dir=Path.Combine(Path.GetTempPath(),"Cratebase-web-"+Guid.NewGuid().ToString("N"));Directory.CreateDirectory(dir);
         var factory=new SqliteConnectionFactory(Path.Combine(dir,"library.db"));DatabaseInitializer.EnsureCreated(factory);
@@ -44,6 +44,7 @@ internal static class CollabWebChecks
         Check((await first.GetAsync("/web/api/catalog")).StatusCode==HttpStatusCode.Unauthorized,"Anonymous browser cannot browse the shared catalog");
         using(var csrf=new HttpRequestMessage(HttpMethod.Post,"/web/login"){Content=JsonContent.Create(new{invitation})}){csrf.Headers.Add("Origin","https://evil.example");csrf.Headers.Add("X-Cratebase-Web","1");Check((await first.SendAsync(csrf)).StatusCode==HttpStatusCode.Forbidden,"Cross-origin login and CSRF attempts are rejected");}
         await Login(first,key);await Login(second,secondKey);await Login(readOnly,readonlyKey);
+        if(discovery){await MusicDiscoveryChecks.RunWebAsync(first,second,collab,tracks,lists,collection.RootId,playlist.Id,id,path,dir,settings,Post);return;}
         if(sourceCycle||sourceCycleAudio){await SourceCycleChecks.RunAsync(server,collab,tracks,lists,root.Id,collection.RootId,playlist.Id,id,path,dir,settings,sourceCycleAudio?first:null);return;}
         if(defaultRadio){
             await collab.EnableSharedAsync(collection.RootId,Path.Combine(dir,"default-shared"));var music=Path.Combine(dir,"Music");Directory.CreateDirectory(music);var freshFile=Path.Combine(music,"new.wav");

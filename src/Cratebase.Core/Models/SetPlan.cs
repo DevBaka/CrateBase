@@ -10,6 +10,7 @@ public sealed class SetPlan
     public SetEnergyFlow EnergyFlow {get;set;}
     public List<SetPlanEntry> Entries {get;set;}=[];
     public List<SetReference> References {get;set;}=[];
+    public bool IsFeedbackRetest {get;set;}
     public const string StateKey="set-plans-v1";
 }
 public sealed record SetReference(string Url,string Tracklist);

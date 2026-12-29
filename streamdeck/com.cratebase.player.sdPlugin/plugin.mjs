@@ -1,0 +1,12 @@
+import {request} from './bridge.mjs';
+import {Controller} from './controller.mjs';
+const args = new Map(); for (let i=2;i<process.argv.length-1;i+=2) args.set(process.argv[i],process.argv[i+1]);
+const port = Number(args.get('-port')); if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('Stream Deck registration arguments missing.');
+const ws = new WebSocket(`ws://127.0.0.1:${port}`);
+const send = data => { if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(data)); };
+const controller = new Controller(send,request);
+ws.addEventListener('open',()=>send({event:args.get('-registerEvent'),uuid:args.get('-pluginUUID')}));
+ws.addEventListener('message',event=>{try { void controller.receive(JSON.parse(String(event.data))).catch(()=>{}); } catch { /* malformed host message */ }});
+const timer = setInterval(()=>void controller.poll(),750);
+ws.addEventListener('close',()=>{clearInterval(timer);process.exit(0);});
+ws.addEventListener('error',()=>{clearInterval(timer);process.exit(1);});

@@ -105,6 +105,7 @@ public sealed partial class Collaboration(IWorkspaceStateStore state,ITrackRepos
         if(route=="/api/collab/v1/listening-history"){await HandleListeningHistoryAsync(context,grant,scope,changed);return;}
         if(route=="/api/collab/v1/presence"){await HandlePresenceAsync(context,grant);return;}
         if(route=="/api/collab/v1/room-link"){await HandleLinkAsync(context,grant,settings,cache,changed);return;}
+        if(route=="/api/collab/v1/discovery"){await HandleDiscoveryAsync(context,grant,settings,cache,changed);return;}
         if(HttpMethods.IsGet(context.Request.Method)&&(route=="/api/collab/v1/automix"||route.StartsWith("/api/collab/v1/room-mix/",StringComparison.Ordinal)||route.StartsWith("/api/collab/v1/mix-preview/",StringComparison.Ordinal))){await HandleAutomixAsync(context,grant,scope,cache,settings);return;}
         if(route=="/api/collab/v1/room"){await HandleRoomAsync(context,grant,scope,cache,settings);return;}
         if(route=="/api/collab/v1/reviews"||route=="/api/collab/v1/feed"){await HandleReviewsAsync(context,grant,scope,changed);return;}

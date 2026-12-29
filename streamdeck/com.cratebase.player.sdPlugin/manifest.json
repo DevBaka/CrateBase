@@ -1,0 +1,143 @@
+{
+  "$schema": "https://schemas.elgato.com/streamdeck/plugins/manifest.json",
+  "UUID": "com.cratebase.player",
+  "Name": "Cratebase",
+  "Author": "Cratebase",
+  "Description": "Tags, Wiedergabe, Lautstärke und Playlist-Ziele für den lokalen Cratebase-Player.",
+  "Version": "1.0.1.0",
+  "SDKVersion": 2,
+  "CodePath": "plugin.mjs",
+  "Nodejs": {
+    "Version": "24"
+  },
+  "OS": [
+    {
+      "Platform": "windows",
+      "MinimumVersion": "10"
+    }
+  ],
+  "Software": {
+    "MinimumVersion": "7.1"
+  },
+  "Category": "Cratebase",
+  "CategoryIcon": "imgs/category",
+  "Icon": "imgs/plugin",
+  "Actions": [
+    {
+      "UUID": "com.cratebase.player.tag",
+      "Name": "Tag umschalten",
+      "Tooltip": "Eigenen Tag am aktuellen Song umschalten; grün: eigener Tag, blau: andere.",
+      "Icon": "imgs/tag-action",
+      "PropertyInspectorPath": "ui/settings.html",
+      "Controllers": [
+        "Keypad"
+      ],
+      "DisableAutomaticStates": true,
+      "States": [
+        {
+          "Image": "imgs/off",
+          "FontSize": 12,
+          "ShowTitle": false
+        },
+        {
+          "Image": "imgs/own",
+          "FontSize": 12,
+          "ShowTitle": false
+        },
+        {
+          "Image": "imgs/peer",
+          "FontSize": 12,
+          "ShowTitle": false
+        }
+      ]
+    },
+    {
+      "UUID": "com.cratebase.player.previous",
+      "Name": "Vorheriger Song",
+      "Icon": "imgs/previous-action",
+      "PropertyInspectorPath": "ui/settings.html",
+      "Controllers": [
+        "Keypad"
+      ],
+      "States": [
+        {
+          "Image": "imgs/previous",
+          "FontSize": 12,
+          "ShowTitle": false
+        }
+      ]
+    },
+    {
+      "UUID": "com.cratebase.player.toggle",
+      "Name": "Play / Pause",
+      "Icon": "imgs/play-action",
+      "PropertyInspectorPath": "ui/settings.html",
+      "Controllers": [
+        "Keypad"
+      ],
+      "DisableAutomaticStates": true,
+      "States": [
+        {
+          "Image": "imgs/play",
+          "FontSize": 12,
+          "ShowTitle": false
+        },
+        {
+          "Image": "imgs/pause",
+          "FontSize": 12,
+          "ShowTitle": false
+        }
+      ]
+    },
+    {
+      "UUID": "com.cratebase.player.next",
+      "Name": "Nächster Song",
+      "Icon": "imgs/next-action",
+      "PropertyInspectorPath": "ui/settings.html",
+      "Controllers": [
+        "Keypad"
+      ],
+      "States": [
+        {
+          "Image": "imgs/next",
+          "FontSize": 12,
+          "ShowTitle": false
+        }
+      ]
+    },
+    {
+      "UUID": "com.cratebase.player.volume",
+      "Name": "Lautstärke ändern",
+      "Tooltip": "Lauter oder leiser mit frei einstellbarer Schrittgröße.",
+      "Icon": "imgs/volume-action",
+      "PropertyInspectorPath": "ui/settings.html",
+      "Controllers": [
+        "Keypad"
+      ],
+      "States": [
+        {
+          "Image": "imgs/volume",
+          "FontSize": 12,
+          "ShowTitle": false
+        }
+      ]
+    },
+    {
+      "UUID": "com.cratebase.player.playlist",
+      "Name": "Song in Playlist",
+      "Tooltip": "Aktuellen Song zur eingestellten Playlist hinzufügen.",
+      "Icon": "imgs/playlist-action",
+      "PropertyInspectorPath": "ui/settings.html",
+      "Controllers": [
+        "Keypad"
+      ],
+      "States": [
+        {
+          "Image": "imgs/playlist",
+          "FontSize": 12,
+          "ShowTitle": false
+        }
+      ]
+    }
+  ]
+}

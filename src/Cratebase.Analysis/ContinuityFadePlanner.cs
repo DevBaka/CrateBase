@@ -1,13 +1,25 @@
 using Cratebase.Core.Models;
 namespace Cratebase.Analysis;
 public sealed record FadeGain(double TimeMs,double Gain);
-public sealed record ContinuityFadePlan(double StartMs,double EndMs,double IncomingMs,double TakeoverMs,FadeGain[] OutgoingGain)
+public sealed record ContinuityFadePlan(double StartMs,double EndMs,double IncomingMs,double TakeoverMs,FadeGain[] OutgoingGain,FadeGain[]? IncomingGain=null,bool BeatOverlapAvoided=false)
 {
  public double OverlapMs=>EndMs-StartMs;
 }
 /// <summary>Energy-aware full-band handoff for a successor without a verified beat mix.</summary>
 public static class ContinuityFadePlanner
 {
+ public static ContinuityFadePlan SingleRhythm(WaveformData a,WaveformData b,double bpmA,double bpmB,double earliestStartMs=0)
+ {
+  var ordinary=Plan(a,b,earliestStartMs);var handoff=Math.Min(a.DurationMs-250,ordinary.EndMs-250);
+  var ga=LocalBeatGrid.Analyze(a,a.DurationMs,bpmA,Math.Max(0,handoff-30000),handoff);
+  if(ga.Reliable){var aligned=ga.PhaseMs+Math.Floor((handoff-ga.PhaseMs)/(60000/ga.Bpm))*(60000/ga.Bpm);if(aligned-250>=earliestStartMs)handoff=aligned;}
+  var entry=ordinary.IncomingMs+Math.Max(0,ordinary.OverlapMs-500);
+  var gb=LocalBeatGrid.Analyze(b,b.DurationMs,bpmB,entry,Math.Min(b.DurationMs,entry+30000));
+  if(gb.Reliable){var kick=gb.PhaseMs+Math.Ceiling((entry+250-gb.PhaseMs)/(60000/gb.Bpm))*(60000/gb.Bpm);if(kick+500<b.DurationMs)entry=kick-250;}
+  if(handoff-250<earliestStartMs||entry+500>=b.DurationMs)throw new ArgumentException("Zu wenig Audio für einen sicheren Einzeldeckwechsel.");
+  return new(handoff-250,handoff+250,entry,handoff,[new(0,1),new(245,1),new(250,0),new(500,0)],
+      [new(0,0),new(250,0),new(255,1),new(500,1)],true);
+ }
  public static ContinuityFadePlan Plan(WaveformData a,WaveformData b,double earliestStartMs=0)
  {
   if(a.Columns.Count<2||b.Columns.Count<2||a.DurationMs<2000||b.DurationMs<2000)throw new ArgumentException("Zu wenig Audio für eine Überblendung.");

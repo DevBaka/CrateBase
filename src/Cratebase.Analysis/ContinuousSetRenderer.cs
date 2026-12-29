@@ -11,7 +11,7 @@ public sealed class ContinuousSetRenderer(string ffmpeg)
         var target=tracks[0].Bpm??0;if(!double.IsFinite(target)||target<=0)throw new ArgumentException("BPM des ersten Tracks fehlen.");
         foreach(var track in tracks)if(track.Bpm is not >0||!double.IsFinite(track.Bpm.Value)||target/track.Bpm.Value is <.8 or >1.25)throw new ArgumentException("Set-Vorschau mit festem Tempo benötigt bekannte BPM und höchstens −20/+25 % Anpassung je Track.");
         for(var i=0;i<tracks.Count;i++){if(entries[i].TrackId!=tracks[i].Id||!File.Exists(sources[i]))throw new ArgumentException("Track-Zuordnung oder Quelldatei fehlt.");entries[i].Validate(tracks[i]);}
-        if(SetTransitionAudit.Inspect(entries,tracks.ToDictionary(t=>t.Id)).Transitions.Any(t=>t.NeedsReview))throw new ArgumentException("Zuerst die technischen Prüfpunkte des Set-Plans korrigieren; Dreifachüberblendungen werden nicht automatisch verändert.");
+        if(SetTransitionAudit.Inspect(entries,tracks.DistinctBy(t=>t.Id).ToDictionary(t=>t.Id)).Transitions.Any(t=>t.NeedsReview))throw new ArgumentException("Zuerst die technischen Prüfpunkte des Set-Plans korrigieren; Dreifachüberblendungen werden nicht automatisch verändert.");
         var folder=Path.GetDirectoryName(Path.GetFullPath(destination))!;Directory.CreateDirectory(folder);
         var estimatedBytes=tracks.Sum(t=>t.DurationMs/1000.0/(target/t.Bpm!.Value))*176400*2+50*1024*1024;
         if(new DriveInfo(Path.GetPathRoot(folder)!).AvailableFreeSpace<estimatedBytes)throw new IOException("Nicht genug freier Speicher für die durchgehende Set-Vorschau.");

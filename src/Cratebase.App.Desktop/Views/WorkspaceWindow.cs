@@ -135,6 +135,8 @@ public sealed partial class WorkspaceWindow : Window
             await Safe(InitializeKeyboardAsync);
             await Safe(InitializeServerAsync);
             await Safe(RestorePlaybackResumeAsync);
+            await Safe(RestoreMiniPlayerAsync);
+            StartStreamDeckBridge();
             await Safe(InitializeDjLibrariesAsync);
             if(OperatingSystem.IsWindows() && TryGetPlatformHandle() is {HandleDescriptor:"HWND"} handle)
                 await Safe(()=> { _mediaSession=new WindowsMediaSession(handle.Handle,_player,async field=> {if(!_keyboardSuspended&&!_closing&&!OwnedWindows.Any(w=>w.IsVisible))await TogglePlayerFlag(field);});_mediaSession.SetTagMode(_keyboard.ActiveProfile.MediaKeysTagMode); return Task.CompletedTask; });
@@ -163,7 +165,7 @@ public sealed partial class WorkspaceWindow : Window
         var header=new Grid { RowDefinitions=new("Auto,Auto"),ColumnDefinitions=new("Auto,*"), Margin=new Thickness(0,0,0,14) };
         var brand=new StackPanel { Orientation=Orientation.Horizontal, Spacing=12 };
         brand.Children.Add(new TextBlock { Text="CRATEBASE", FontSize=23,FontWeight=FontWeight.Bold,Foreground=Accent,VerticalAlignment=VerticalAlignment.Center });
-        var workspace=new ComboBox { ItemsSource=new[] { "Library Workspace", "Set Recorder", "Set & Transition Planning", "Live DJ / Radio Studio" },SelectedIndex=0,MinWidth=190,VerticalAlignment=VerticalAlignment.Center };
+        var workspace=new ComboBox { ItemsSource=new[] { "Library Workspace", "Set Recorder", "Set & Transition Planning", "Live DJ / Radio Studio", "Musik entdecken / neue Releases" },SelectedIndex=0,MinWidth=190,VerticalAlignment=VerticalAlignment.Center };
         brand.Children.Add(workspace);
         var recordingIndicator=new TextBlock {Text="● REC",Foreground=Brushes.OrangeRed,VerticalAlignment=VerticalAlignment.Center};
         recordingIndicator.Bind(IsVisibleProperty,new Binding(nameof(MainViewModel.IsRecording)){Source=_recorder}); brand.Children.Add(recordingIndicator);
@@ -182,6 +184,7 @@ public sealed partial class WorkspaceWindow : Window
         tools.Children.Add(Button("Stems",StemDialogAsync));
         tools.Children.Add(Button("Handy-Server",ServerDialogAsync));
         tools.Children.Add(Button("Visualizer & Stream",async()=>{if(_server==null)throw new InvalidOperationException("Visualizer-Server nicht verfügbar.");if(!_server.IsRunning){var local=System.Text.Json.JsonSerializer.Deserialize<Cratebase.Server.ServerSettings>(System.Text.Json.JsonSerializer.Serialize(_serverSettings))!;local.AllowLan=false;local.WebEnabled=false;await _server.StartAsync(local);}if(_visualizerWindow!=null){_visualizerWindow.Activate();return;}_visualizerWindow=new VisualizerWindow(_server);_visualizerWindow.Closed+=(_,_)=>_visualizerWindow=null;_visualizerWindow.Show(this);}));
+        tools.Children.Add(Button("Mini-Player / WoW",ShowMiniPlayerAsync));
         tools.Children.Add(Button("Collections & Collab",CollaborationDialogAsync));
         tools.Children.Add(Button("KI-Vorsortierung",LibraryPresortAsync));tools.Children.Add(Button("Auto-Shuffle",AutoShuffleDialogAsync));tools.Children.Add(Button("Hörhistorie",ListeningHistoryDialogAsync));
         tools.Children.Add(_keyboardButton);tools.Children.Add(_globalKeysToggle);
@@ -244,6 +247,7 @@ public sealed partial class WorkspaceWindow : Window
         Grid.SetRow(_planningView,1);Grid.SetRowSpan(_planningView,2);shell.Children.Add(_planningView);
         workspace.SelectionChanged+=async (_,_)=>await Safe(async ()=>
         {
+            if(workspace.SelectedIndex==4){workspace.SelectedIndex=0;await ShowMusicDiscoveryAsync();return;}
             if(workspace.SelectedIndex==3){workspace.SelectedIndex=0;if(_server==null)throw new InvalidOperationException("Server zuerst aktivieren.");if(_liveDjWindow!=null){_liveDjWindow.Activate();return;}_liveDjWindow=new LiveDjWindow(_server,_player,()=>{var pane=_panes[_active];var track=_tables[_active].SelectedItems.OfType<Track>().FirstOrDefault()??pane.Tracks.FirstOrDefault();return(track?.Id,new TrackQuery(pane.Source,pane.Search,pane.Sort,pane.Descending,500,0,pane.Options.Filters,pane.SearchField));},_query,async(id,ct)=>{var track=await _tracks.GetByIdAsync(id,ct);return track==null?null:await _player.TryLoadTraktorWaveformAsync(track,ct);},_state);_liveDjWindow.Closed+=(_,_)=>_liveDjWindow=null;_liveDjWindow.Show(this);return;}
             var recording=workspace.SelectedIndex==1;
             var planning=workspace.SelectedIndex==2;
@@ -891,6 +895,8 @@ public sealed partial class WorkspaceWindow : Window
         catch(Exception ex){_closing=false;Status("Set-Plan konnte nicht gespeichert werden: "+ex.Message);return;}
         _player.TrackStarted-=OnListeningTrackStarted;await _listeningWrite;
         _planningView?.Dispose();
+        if(_streamDeckBridge!=null){await _streamDeckBridge.DisposeAsync();_streamDeckBridge=null;}
+        await CloseMiniPlayerAsync();
         _mediaSession?.Dispose();
         await StopServerAsync();
         _player.AvailabilityChanged-=TrackAvailabilityChanged;_availabilityRefresh?.Cancel();

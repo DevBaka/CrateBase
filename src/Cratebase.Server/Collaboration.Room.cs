@@ -13,6 +13,7 @@ public sealed partial class Collaboration
     // Playback snapshots preserve source position; offline time does not advance the session.
     private sealed class Room
     {
+        public ObservedTransition? LastTransition;
         public bool ResumeChecked;public DateTime ResumeSavedUtc;public RoomBeatAnchor? BeatAnchor;public string? MixError;public string MixStyle="off";public RoomMixMarkers? Markers;public long MixNext;public string? MixKey;public Task<RoomMixResult>? MixJob;public CancellationTokenSource? MixCancel;public bool MixActive;
         public Guid? ContinuityEntry;public Guid? MixSelectionEntry;public readonly List<Track> RejectedMixTracks=[];public string? MixSelectionNote;public DateTime MixStartedUtc;public string? PendingPreviewKey;
         public Guid AudioSessionId=Guid.NewGuid();public double AudioOffsetMs;
@@ -89,7 +90,11 @@ public sealed partial class Collaboration
             while(room.Playing&&track is {DurationMs:>0}&&room.Position(now)>=EffectiveDuration())
             {
                 var audioAtNow=room.AudioOffsetMs+room.Position(now);
+                var endedEntry=room.Index>=0&&room.Index<room.Queue.Count?room.Queue[room.Index]:null;var endedTrack=track;
+                ObserveTransition(grant.RootId,room,now,true);
                 var remainder=room.Position(now)-EffectiveDuration();var mix=room.MixActive&&room.MixJob?.IsCompletedSuccessfully==true?room.MixJob.Result.Info:null;room.MixActive=false;room.MixKey=null;room.Markers=null;if(mix?.BeatSyncVerified==true)room.BeatAnchor=new(mix.NextTrackId,mix.GridBMs,mix.BpmB);room.Index++;room.PositionMs=remainder+(mix==null?0:mix.Markers.IncomingMs+(mix.Markers.EndMs-mix.Markers.StartMs)*mix.Tempo);room.Updated=now;room.Revision++;track=await CurrentTrack();room.AudioOffsetMs=audioAtNow-room.Position(now);
+                if(endedEntry!=null&&track!=null&&track.Id!=endedTrack.Id&&room.LastTransition?.OccurrenceId!=endedEntry.Id)
+                    room.LastTransition=new(endedEntry.Id,grant.RootId,now,endedTrack.Id,track.Id,endedTrack.DisplayTitle,endedTrack.DisplayArtist,track.DisplayTitle,track.DisplayArtist,room.Source?.Label??"Warteschlange",room.Mode,endedTrack.DurationMs,null,null,room.MixSelectionNote??"Automatischer Trackwechsel ohne Mix",true);
             }
             TrimRoomHistory(grant.RootId,room);
             if(command!=null)
@@ -177,7 +182,7 @@ public sealed partial class Collaboration
                         case "next":room.Index++;position=0;room.MixActive=false;room.MixKey=null;room.Markers=null;break;
                         case "previous":room.MixActive=false;room.MixKey=null;room.Markers=null;room.Index=Math.Max(0,room.Index-1);position=0;break;
                         case "remove":room.Queue.RemoveAt(remove);if(remove<room.Index)room.Index--;else if(remove==room.Index)position=0;break;
-                        case "clear":room.ContinuityEntry=null;room.AdvisorCancel?.Cancel();room.AdvisorTask=null;room.LastAudible=null;room.LastAudibleEntry=null;room.HistorySessionId=null;room.LoggedHistoryEntry=null;room.Source?.ShuffleCancel?.Cancel();room.MixActive=false;room.MixKey=null;room.MixCancel?.Cancel();room.MixJob=null;room.Source=null;room.Queue.Clear();room.Index=-1;room.Playing=false;position=0;break;
+                        case "clear":if(discoverySessions.TryGetValue(grant.RootId,out var discovery))discovery.Cancel?.Cancel();room.LastTransition=null;room.ContinuityEntry=null;room.AdvisorCancel?.Cancel();room.AdvisorTask=null;room.LastAudible=null;room.LastAudibleEntry=null;room.HistorySessionId=null;room.LoggedHistoryEntry=null;room.Source?.ShuffleCancel?.Cancel();room.MixActive=false;room.MixKey=null;room.MixCancel?.Cancel();room.MixJob=null;room.Source=null;room.Queue.Clear();room.Index=-1;room.Playing=false;position=0;break;
                         default:throw new ArgumentException("Unbekannte Raumaktion.");
                     }
                     if((action is "mode" or "automix")&&command.PlaybackMode!=null)await state.WriteAsync("room-playback-mode:"+grant.RootId,command.PlaybackMode,ct);
@@ -197,6 +202,7 @@ public sealed partial class Collaboration
                 await history.AppendAsync(room.HistorySessionId.Value,room.Queue[room.Index].Id,track,ct);room.LoggedHistoryEntry=room.Queue[room.Index].Id;
             }
             room.MixError=null;try{await PrepareRoomMix(room,track,grant,scope,settings,cache,ct);}catch(Exception ex) when(ex is IOException or KeyNotFoundException or ArgumentException){room.MixActive=false;room.MixError=ex.Message;}
+            ObserveTransition(grant.RootId,room,now);
             if(room.Playing&&room.MixActive&&room.MixJob?.IsCompletedSuccessfully==true&&room.HistorySessionId is {} historyId&&room.Position(now)>=room.MixJob.Result.Info.Markers.StartMs&&room.Index+1<room.Queue.Count&&room.LoggedIncomingHistoryEntry!=room.Queue[room.Index+1].Id)
             {
                 var entry=room.Queue[room.Index+1];var incoming=await ListeningTrack(entry.TrackId,grant,scope,ct);var heardAt=room.SeekSinceIncoming?now:now-TimeSpan.FromMilliseconds(Math.Max(0,room.Position(now)-room.MixJob.Result.Info.Markers.StartMs));
