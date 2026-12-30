@@ -554,7 +554,7 @@ public sealed partial class WorkspaceWindow : Window
             else _playlistEntries.Add(map[node.Id]);
         }
         _folderEntries.Clear();
-        var paths=(await _quickStore.LoadAsync()).Select(f=>f.Path).Concat((await _roots.GetAllAsync()).Select(r=>r.Path)).Concat(DriveInfo.GetDrives().Where(d=>d.IsReady).Select(d=>d.RootDirectory.FullName)).Distinct(StringComparer.OrdinalIgnoreCase);
+        var paths=(await _quickStore.LoadAsync()).Select(f=>f.Path).Concat((await _roots.GetAllAsync()).Where(r=>!r.SessionCache).Select(r=>r.Path)).Concat(DriveInfo.GetDrives().Where(d=>d.IsReady).Select(d=>d.RootDirectory.FullName)).Distinct(StringComparer.OrdinalIgnoreCase);
         var moved=_server?.Collaboration is {} collab?(await collab.ReadAsync()).ManagedStorageDirectories:Array.Empty<string>();
         foreach(var path in paths.Where(p=>Directory.Exists(p)||!moved.Any(old=>p.Equals(old,StringComparison.OrdinalIgnoreCase)||p.StartsWith(old.TrimEnd('\\','/')+Path.DirectorySeparatorChar,StringComparison.OrdinalIgnoreCase)))) _folderEntries.Add(Folder(path));
         foreach(var profile in _favorites.Profiles)

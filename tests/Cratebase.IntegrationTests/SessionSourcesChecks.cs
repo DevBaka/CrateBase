@@ -109,6 +109,15 @@ internal static class SessionSourcesChecks
         var root=Cratebase.App.Desktop.Views.WorkspaceWindow.BuildRemoteBrowserRoot(hRemote);Check(root.Target.Name==guestFolder+" · Remote MrsHetzer","The normal folder tree displays Path · Remote Owner");
         var remoteGroup=guestState.Connections.Single(p=>p.Cached?.Name=="VirtualDJ · Test");var hierarchy=Cratebase.App.Desktop.Views.WorkspaceWindow.BuildRemoteBrowserRoot(remoteGroup);Check(hierarchy.Children.Single().Children.Single().Target.Name=="Dark","Remote collection subfolders and playlists retain their complete hierarchy");
         using(var audio=await hClient.StreamAsync(hRemote,guestId,160)){Check((await audio.Content.ReadAsByteArrayAsync()).Length>1000,"Host streams real audio back from the guest over the outbound relay");}
+        LibVLCSharp.Shared.Core.Initialize();
+        using(var input=await CollabRangeStream.OpenAsync(hClient,hRemote,guestId,320,CancellationToken.None))
+        using(var player=new Cratebase.Audio.LibVlcAudioPlayer())
+        {
+            player.Volume=0;player.LoadStream(input);player.Play();
+            var until=DateTime.UtcNow.AddSeconds(12);
+            while(DateTime.UtcNow<until&&player.Position.TotalMilliseconds<200)await Task.Delay(50);
+            Check(player.Position.TotalMilliseconds>=200,"Native desktop decoder actually plays authenticated range audio over the reverse relay");
+        }
         Check((await guest.Query.TotalsAsync(new(new(LibraryTargetKind.Collection,"All")))).Count==2,"Browsing a music folder does not copy the other machine's complete library");
         var localRoot=await guest.Store.LocalSessionRootAsync(joined.Peer);var remoteRoot=decoded.SharedId!.Value;var rootId=(await host.Store.ReadAsync()).Collections.Single(c=>c.Id==remoteRoot).RootId;
         var marked=await gClient.SetRemoteFlagAsync(gRemote,gPage.Tracks.Single(),"dark",true);
@@ -140,6 +149,43 @@ internal static class SessionSourcesChecks
         using(var bad=new HttpRequestMessage(HttpMethod.Post,guestState.Relay.Address+$"relay/v1/{guestState.Relay.DeviceId:N}/poll")){bad.Headers.Authorization=new("Bearer",new string('F',64));Check((await web.SendAsync(bad)).StatusCode==HttpStatusCode.Unauthorized,"Guessing a reverse device ID never grants access to its request queue");}
         await host.Store.RevokeAsync(invite.Id);Check((await web.GetAsync(route+"api/collab/v1/catalog")).StatusCode==HttpStatusCode.ServiceUnavailable,"Revoking the invitation immediately removes its reverse relay registration");
         Console.WriteLine("PASS: two-PC wizard, host-only reachability, bidirectional folders/audio, playlist hierarchy, real actor names, presence and revocation");
+    }
+    public static async Task RunRemotePlaybackAsync()
+    {
+        await using var host=await Fixture.Create();await using var guest=await Fixture.Create();
+        var collection=await host.Store.CreateAsync("Shared Collection");await host.Store.EnableSharedAsync(collection.RootId,Path.Combine(host.Directory,"shared"));
+        var folder=Path.Combine(host.Directory,"Music");Directory.CreateDirectory(folder);var id=await AddTone(host,folder,"Remote only song",220);
+        var choice=(await host.Server.PcShareChoicesAsync()).Single(c=>c.Target.Path==folder);
+        var setup=await host.Server.CreatePcHostAsync(host.Address.ToString(),"Owner",[choice.Key]);
+        var emptyPersonal=(await guest.Server.PcShareChoicesAsync()).Single(c=>c.Target.Kind==LibraryTargetKind.PersonalCollection);
+        var joined=await guest.Server.JoinPcHostAsync(setup.Invitation!,"Empty laptop",[emptyPersonal.Key],collectionDirectory:Path.Combine(guest.Directory,"collection"));
+        Check((await guest.Query.TotalsAsync(new(new(LibraryTargetKind.Collection,"All")))).Count==0,"Joining PC starts without any local library songs");
+        var state=await guest.Store.ReadAsync();var peer=state.Connections.Single(p=>p.Cached?.SourceKind=="folder");
+        using var client=new CollaborationClient(guest.Store,guest.Tracks,guest.Roots,guest.Lists);var remote=await client.TrackAsync(peer,id);
+        var cached=await guest.Store.PreparePeerAudioAsync(peer,remote);var cacheRoot=(await guest.Roots.GetAllAsync()).Single(r=>r.Id==cached.LibraryRootId);var file=Path.Combine(cacheRoot.Path,cached.RelativePath);
+        Check(cacheRoot.SessionCache&&File.Exists(file)&&cached.Title==remote.Title,"Solo remote playback obtains real audio in a private session cache with correct metadata");
+        Check((await guest.Query.TotalsAsync(new(new(LibraryTargetKind.Collection,"All")))).Count==0&&!(await guest.Store.ReadAsync()).ImportedTracks.Any(),"Listening does not populate the user's library, import originals or set own tags");
+        Check((await guest.Store.PreparePeerAudioAsync(peer,remote)).Id==cached.Id,"Repeated playback reuses the same private cache record");
+        LibVLCSharp.Shared.Core.Initialize();using(var audio=new Cratebase.Audio.LibVlcAudioPlayer())
+        {audio.Volume=0;audio.Load(file);audio.Play();var end=DateTime.UtcNow.AddSeconds(10);while(audio.Position.TotalMilliseconds<200&&DateTime.UtcNow<end)await Task.Delay(50);Check(audio.Position.TotalMilliseconds>=200,"A laptop with no originals actually decodes and plays the cached remote audio");}
+        var wave=await new Cratebase.Analysis.FfmpegWaveformGenerator(host.Settings.FfmpegPath,256).GenerateAsync(file);
+        Check(wave?.HasData==true,"Remote audio provides a real waveform without resolving the owner's drive paths locally");
+        var localRoot=await guest.Store.LocalSessionRootAsync(joined.Peer!);
+        await host.Server.SetListeningModeAsync(true,true,selectedRoot:collection.RootId);
+        await host.Store.PublishSessionChoicesAsync(collection.RootId,new(host.Address.Port,[host.Address.ToString()]),[new(LibraryTargetKind.Directory,"Music",Path:folder)]);
+        await guest.Server.PlayRemoteSourceAsync(peer,id,peer.Cached!.RootId,"",0);
+        var room=await guest.Server.ReadListeningRoomAsync(localRoot);
+        Check(room.Playing&&room.Track?.Title==remote.Title&&room.Track.Id>0,"Remote double-click starts the authoritative shared room and projects a playable local cache identity");
+        var hostOutput=await guest.Store.ReadHostRoom(new StreamCache(Path.Combine(guest.Directory,"cache")),guest.Settings,CancellationToken.None);
+        Check(hostOutput?.Track?.Title==remote.Title&&File.Exists(hostOutput?.Path),"Shared desktop output has actual audio even when no collection mirror contains this song");
+        var paused=await guest.Server.ReadListeningRoomAsync(localRoot,new("pause",room.Revision,Guid.NewGuid()));
+        Check(!paused.Playing&&!(await host.Server.ReadListeningRoomAsync(collection.RootId)).Playing,"Shared pause controls the authoritative room rather than an unrelated solo player");
+        var key=await host.Store.InviteSourceAsync(new(LibraryTargetKind.Directory,"Stream only",Path:folder),"No download",new(true),DateTime.UtcNow.AddHours(1),true);
+        var limited=await client.OpenSessionSourceAsync(new(host.Address.ToString(),key,Encrypted:true));
+        Check((await guest.Store.PreparePeerAudioAsync(limited,remote)).Id>0,"Streaming-only permission permits playback without granting original downloads");
+        var limitedGrant=(await host.Store.ReadAsync()).Grants.Single(g=>g.KeyHash==Collaboration.Hash(key));await host.Store.RevokeAsync(limitedGrant.Id);
+        try{await guest.Store.PreparePeerAudioAsync(limited,remote);throw new Exception("Revoked playback used the cache");}catch(UnauthorizedAccessException){}
+        Check(true,"A cached copy never bypasses a revoked remote playback invitation");
     }
     private static async Task CheckStorageAsync()
     {

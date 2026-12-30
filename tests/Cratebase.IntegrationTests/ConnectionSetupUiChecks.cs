@@ -41,6 +41,16 @@ internal static class ConnectionSetupUiChecks
             var responsive=(Task<object>)handle.Invoke(parent,[JsonSerializer.SerializeToElement(new{action="state"}),CancellationToken.None])!;Wait(()=>responsive.IsCompleted);responsive.GetAwaiter().GetResult();
             Check(true,"Current-state requests remain responsive while the remote server has not answered the download request");
         }finally{panes[0]=null;pane.Dispose();stalled.Stop();if(accepted.IsCompletedSuccessfully)accepted.Result.Dispose();refresh.Invoke(parent,null);}
+        bool? forcedSolo=null;var toggles=0;
+        using var connectedClient=new CollaborationClient(server.Collaboration,null!,null!,null!);
+        using var connected=new RemoteLibraryPane(connectedClient,peer,1,()=>throw new Exception("Detached preview must not be used"),()=>.8,server.Collaboration,()=>{},
+            (track,offset,filter,solo,ct)=>{forcedSolo=solo;return Task.CompletedTask;},()=>true,()=>1234,()=>toggles++);
+        var source=CollabTrack.From(new Track{Id=77,Title="Remote-only title",Artist="Owner"});
+        Task Play(bool solo)=>(Task)typeof(RemoteLibraryPane).GetMethod("PlaySourceAsync",BindingFlags.Instance|BindingFlags.NonPublic)!.Invoke(connected,[source,solo])!;
+        var normal=Play(false);Wait(()=>normal.IsCompleted);normal.GetAwaiter().GetResult();
+        Check(forcedSolo==false&&connected.UsesWorkspacePlayer&&connected.Playing&&connected.PositionMs==1234,"Remote double-click routes to the normal player/current session and shares its playback clock");
+        var soloPlay=Play(true);Wait(()=>soloPlay.IsCompleted);soloPlay.GetAwaiter().GetResult();connected.ToggleRemotePlayback();
+        Check(forcedSolo==true&&toggles==1&&connected.TaggingTrack?.Title==source.Title,"Explicit Solo and transport controls use the connected player while retaining the remote tagging identity");
     }
     private static void Wait(Func<bool> done){var end=DateTime.UtcNow.AddSeconds(12);while(!done()){Dispatcher.UIThread.RunJobs();if(DateTime.UtcNow>end)throw new TimeoutException("PC setup UI did not settle");Thread.Sleep(10);}}
     private static void Check(bool ok,string text){if(!ok)throw new Exception(text);Console.WriteLine("PASS: "+text);}

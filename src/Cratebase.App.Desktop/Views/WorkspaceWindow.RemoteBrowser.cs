@@ -71,7 +71,7 @@ public sealed partial class WorkspaceWindow
     {
         _player.PropertyChanged+=(_,e)=>
         {
-            if(e.PropertyName==nameof(_player.PlaybackStatus)&&_player.PlaybackStatus==Cratebase.Core.Abstractions.PlaybackState.Playing)StopRemoteBrowserAudio();
+            if(e.PropertyName==nameof(_player.PlaybackStatus)&&_player.PlaybackStatus==Cratebase.Core.Abstractions.PlaybackState.Playing)foreach(var pane in _remotePanes.Where(p=>p?.UsesWorkspacePlayer!=true))pane?.StopAudio();
             if(e.PropertyName==nameof(_player.Volume))foreach(var pane in _remotePanes)pane?.SetVolume(_player.Volume/100);
         };
         _peerBrowserTimer.Tick+=async(_,_)=>
@@ -94,7 +94,24 @@ public sealed partial class WorkspaceWindow
                 // A personal preview must never pause the room for everybody.
                 if(_player.FollowingRoom&&_server!=null){await _server.ReleaseAudioDeviceAsync("desktop");_player.FollowRoom(null,null,0,false,null);await _state.WriteAsync("listening-shared-v1","false");}
                 else _player.PauseCommand.Execute(null);
-            },()=>_player.Volume/100,store,RefreshPlayerFlags);
+            },()=>_player.Volume/100,store,RefreshPlayerFlags,
+            async(track,offset,filter,forceSolo,ct)=>
+            {
+                for(var i=0;i<_remotePanes.Length;i++)if(i!=index)_remotePanes[i]?.StopAudio();
+                if(!forceSolo&&(_player.FollowingRoom||store.DesktopRoomRoot.HasValue||await _state.ReadAsync("listening-shared-v1")=="true"))
+                {
+                    Status("Remote-Song wird im gemeinsamen Raum vorbereitet …");
+                    await _server.PlayRemoteSourceAsync(peer,track.Id,entry.RemoteNode,filter,offset,ct);
+                    Status("Remote-Song im gemeinsamen Raum gestartet: "+track.Title);return;
+                }
+                Status("Remote-Audio wird geladen …");
+                var local=await store.PreparePeerAudioAsync(peer,track,ct);ct.ThrowIfCancellationRequested();
+                if(_player.FollowingRoom||store.DesktopRoomRoot.HasValue){await _server.ReleaseAudioDeviceAsync("desktop",ct);_player.FollowRoom(null,null,0,false,null);}
+                await _state.WriteAsync("listening-shared-v1","false",ct);
+                _player.StopAutoShuffle();await _player.PlayAsync(local,[local]);
+                ct.ThrowIfCancellationRequested();
+                Status("Solo · "+track.Artist+" – "+track.Title);
+            },()=>_player.PlaybackStatus==Cratebase.Core.Abstractions.PlaybackState.Playing,()=>_player.VisualPositionMs,()=>_player.ToggleCommand.Execute(null),()=>_player.StopCommand.Execute(null),Status);
         _remotePanes[index]=pane;_localPaneContents[index].IsVisible=false;_paneHosts[index].Children.Add(pane);
         await pane.RefreshAsync();
     }
@@ -126,28 +143,33 @@ public sealed partial class RemoteLibraryPane : Grid,IDisposable
     private CollabRangeStream? stream;
     private CancellationTokenSource? playing;
     private long playSerial;
+    private readonly Func<CollabTrack,int,string?,bool,CancellationToken,Task>? playOnWorkspace;
+    private readonly Func<bool>? workspacePlaying;private readonly Func<double>? workspacePosition;private readonly Action? workspaceToggle,workspaceStop;private readonly Action<string>? reportError;
+    public bool UsesWorkspacePlayer=>playOnWorkspace!=null&&taggingSource!=null;
     private int total;
     public Guid PeerId=>peer.Id;
     public long NodeId=>node;
-    public RemoteLibraryPane(CollaborationClient client,CollabConnection peer,long node,Func<Task> beforePlay,Func<double> volume,Collaboration? taggingStore=null,Action? tagContextChanged=null)
+    public RemoteLibraryPane(CollaborationClient client,CollabConnection peer,long node,Func<Task> beforePlay,Func<double> volume,Collaboration? taggingStore=null,Action? tagContextChanged=null,
+        Func<CollabTrack,int,string?,bool,CancellationToken,Task>? playOnWorkspace=null,Func<bool>? workspacePlaying=null,Func<double>? workspacePosition=null,Action? workspaceToggle=null,Action? workspaceStop=null,Action<string>? reportError=null)
     {
         this.client=client;this.peer=peer;this.node=node;this.beforePlay=beforePlay;this.volume=volume;this.taggingStore=taggingStore;this.tagContextChanged=tagContextChanged??(()=>{});
+        this.playOnWorkspace=playOnWorkspace;this.workspacePlaying=workspacePlaying;this.workspacePosition=workspacePosition;this.workspaceToggle=workspaceToggle;this.workspaceStop=workspaceStop;this.reportError=reportError;
         RowDefinitions=new("Auto,Auto,*,Auto");Margin=new Thickness(10);
         Children.Add(new TextBlock{Text="Freigabe · "+peer.Name+" · "+peer.Cached?.Name,FontSize=18});
         var tools=new StackPanel{Orientation=Avalonia.Layout.Orientation.Horizontal,Spacing=6,Margin=new Thickness(0,8)};
         tools.Children.Add(search);tools.Children.Add(Btn("Suchen",()=>RefreshAsync()));
-        tools.Children.Add(Btn("Solo abspielen",PlayAsync));tools.Children.Add(Btn("Pause / Weiter",()=>{if(audio?.State==Cratebase.Core.Abstractions.PlaybackState.Playing)audio.Pause();else audio?.Play();return Task.CompletedTask;}));
-        tools.Children.Add(Btn("Stopp",()=>{StopAudio();return Task.CompletedTask;}));
+        tools.Children.Add(Btn("Solo abspielen",()=>PlayAsync(true)));tools.Children.Add(Btn("Pause / Weiter",()=>{ToggleRemotePlayback();return Task.CompletedTask;}));
+        tools.Children.Add(Btn("Stopp",()=>{if(UsesWorkspacePlayer)workspaceStop?.Invoke();StopAudio();return Task.CompletedTask;}));
         Grid.SetRow(tools,1);Children.Add(tools);
         foreach(var (label,path) in new[]{("Titel","Title"),("Artist","Artist"),("BPM","Bpm"),("Key","MusicalKey"),("Genre","Genre"),("Subgenre","SubGenre")})
             table.Columns.Add(new DataGridTextColumn{Header=label,Binding=new Binding(path),Width=new DataGridLength(label=="Titel"?3:label=="Artist"?2:1,DataGridLengthUnitType.Star)});
-        table.ItemsSource=rows;table.DoubleTapped+=async(_,_)=>await Run(PlayAsync);
+        table.ItemsSource=rows;table.DoubleTapped+=async(_,_)=>await Run(()=>PlayAsync());
         search.KeyDown+=async(_,e)=>{if(e.Key==Avalonia.Input.Key.Enter){e.Handled=true;await Run(()=>RefreshAsync());}};
         Grid.SetRow(table,2);Children.Add(table);
         var footer=new StackPanel{Spacing=5};footer.Children.Add(status);footer.Children.Add(Btn("Weitere laden",()=>RefreshAsync(true)));Grid.SetRow(footer,3);Children.Add(footer);
     }
     private Button Btn(string label,Func<Task> action){var button=new Button{Content=label};button.Click+=async(_,_)=>await Run(action);return button;}
-    private async Task Run(Func<Task> action){try{await action();}catch(OperationCanceledException){}catch(Exception ex){status.Text="Freigabe nicht erreichbar: "+ex.Message;}}
+    private async Task Run(Func<Task> action){try{await action();}catch(OperationCanceledException){}catch(Exception ex){status.Text="Remote-Wiedergabe fehlgeschlagen: "+ex.Message;reportError?.Invoke(status.Text);}}
     public async Task RefreshAsync(bool more=false)
     {
         loading?.Cancel();using var request=CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);loading=request;
@@ -160,21 +182,35 @@ public sealed partial class RemoteLibraryPane : Grid,IDisposable
             var offset=more?rows.Count:0;
             var page=await client.PageAsync(peer,node,offset,search.Text,request.Token,revision:catalog.Revision);
             request.Token.ThrowIfCancellationRequested();if(!more)rows.Clear();foreach(var track in page.Tracks)rows.Add(track);
-            total=page.Total;status.Text=$"{rows.Count:N0} / {total:N0} Titel · Stream von {peer.Name} · Doppelklick spielt nur auf diesem PC (Solo)";
+            total=page.Total;status.Text=$"{rows.Count:N0} / {total:N0} Titel · Stream von {peer.Name} · Doppelklick nutzt die aktuelle Session; ‚Solo abspielen‘ nur diesen PC";
         }
         catch(OperationCanceledException){}
         catch(Exception ex){status.Text="Freigabe nicht erreichbar: "+ex.Message;}
         finally{if(ReferenceEquals(loading,request))loading=null;}
     }
-    private Task PlayAsync()
+    private Task PlayAsync(bool forceSolo=false)
     {
         integrationOffset=null;
-        return table.SelectedItem is CollabTrack track?PlaySourceAsync(track):Task.CompletedTask;
+        return table.SelectedItem is CollabTrack track?PlaySourceAsync(track,forceSolo):Task.CompletedTask;
     }
-    private async Task PlaySourceAsync(CollabTrack track)
+    private async Task PlaySourceAsync(CollabTrack track,bool forceSolo=false)
     {
         if(peer.Cached?.Rights.Stream!=true)throw new UnauthorizedAccessException("Diese Quelle ist nur zum Ansehen freigegeben.");
-        StopAudio();var serial=playSerial;await beforePlay();if(serial!=playSerial)return;
+        StopAudio();var serial=playSerial;
+        if(playOnWorkspace!=null)
+        {
+            using var operation=CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);playing=operation;
+            try
+            {
+                status.Text="Remote-Audio wird vorbereitet …";await PrepareTagging(track);operation.Token.ThrowIfCancellationRequested();
+                await playOnWorkspace(track,integrationOffset??rows.ToList().FindIndex(t=>t.Id==track.Id),integrationSearch??search.Text,forceSolo,operation.Token);
+                if(serial==playSerial)status.Text="Remote-Song geladen · "+track.Artist+" – "+track.Title;
+            }
+            catch{if(serial==playSerial){taggingSource=null;TaggingTrack=null;tagContextChanged();}throw;}
+            finally{if(ReferenceEquals(playing,operation))playing=null;}
+            return;
+        }
+        await beforePlay();if(serial!=playSerial)return;
         using var request=CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);playing=request;
         CollabRangeStream? input=null;
         try{input=await CollabRangeStream.OpenAsync(client,peer,track.Id,320,request.Token);request.Token.ThrowIfCancellationRequested();audio=new();audio.LoadStream(input);stream=input;audio.Volume=(float)volume();await PrepareTagging(track);audio.Play();status.Text="Solo von "+peer.Name+": "+track.Artist+" – "+track.Title;}
@@ -182,7 +218,7 @@ public sealed partial class RemoteLibraryPane : Grid,IDisposable
         finally{if(ReferenceEquals(playing,request))playing=null;}
     }
     public void SetVolume(double value){if(audio!=null)audio.Volume=(float)value;}
-    public bool Playing=>audio?.State==Cratebase.Core.Abstractions.PlaybackState.Playing;
+    public bool Playing=>UsesWorkspacePlayer?workspacePlaying?.Invoke()==true:audio?.State==Cratebase.Core.Abstractions.PlaybackState.Playing;
     public void StopAudio(){playSerial++;playing?.Cancel();audio?.Stop();audio?.Dispose();audio=null;stream?.Dispose();stream=null;taggingSource=null;TaggingTrack=null;LocalCopyId=null;tagContextChanged();}
     public void Disconnect(){loading?.Cancel();StopAudio();rows.Clear();IsEnabled=false;status.Text="Freigabe wurde beendet.";}
     public void Dispose(){lifetime.Cancel();loading?.Cancel();StopAudio();client.Dispose();}

@@ -56,13 +56,26 @@ public sealed partial class Collaboration
             {
                 if(command.TrackId is not {} localId)throw new ArgumentException("Track fehlt.");await ListeningTrack(localId,grant,scope,ct);
                 var hash=groupState.FileHashes.GetValueOrDefault(localId);var remote=hash==null?null:Offline.FindHash(connection.Id,hash);
-                if(remote==null)throw new ArgumentException("Track noch nicht zum gemeinsamen Hörraum-Besitzer synchronisiert. Bitte kurz warten und erneut versuchen.");
-                command=command with{TrackId=remote.Id};
+                var remoteId=remote?.Id??peerAudioTracks.FirstOrDefault(p=>p.Key.Peer==connection.Id&&p.Value==localId).Key.Track;
+                if(remoteId<=0)throw new ArgumentException("Track noch nicht zum gemeinsamen Hörraum-Besitzer synchronisiert. Bitte kurz warten und erneut versuchen.");
+                command=command with{TrackId=remoteId};
             }
             var shared=command==null?await client.RoomAsync(connection,ct):await client.RoomCommandAsync(connection,command,ct);
-            var queue=shared.Queue.Select(e=>e with{TrackId=e.ContentHash is {} hash?groupState.SharedFiles.GetValueOrDefault(group.Id.ToString("N")+":"+hash):0}).ToArray();
-            var playing=shared.Track?.ContentHash is {} playingHash?groupState.SharedFiles.GetValueOrDefault(group.Id.ToString("N")+":"+playingHash):0;
+            var usePlaybackCache=false;
+            if(shared.Track is {} audible)
+            {
+                var existing=groupState.SharedFiles.GetValueOrDefault(group.Id.ToString("N")+":"+audible.ContentHash);
+                var localCopy=existing>0?await tracks.GetByIdAsync(existing,ct):null;
+                var existingRoot=localCopy==null?null:(await roots.GetAllAsync(ct)).FirstOrDefault(r=>r.Id==localCopy.LibraryRootId);
+                usePlaybackCache=existingRoot==null||!File.Exists(LibraryServer.ContainedPath(existingRoot.Path,localCopy!.RelativePath));
+                if(usePlaybackCache)await PreparePeerAudioAsync(connection,audible,ct);
+            }
+            long LocalId(long remote,string? hash){var own=hash==null?0:groupState.SharedFiles.GetValueOrDefault(group.Id.ToString("N")+":"+hash);return own>0&&!(usePlaybackCache&&remote==shared.Track?.Id)?own:peerAudioTracks.GetValueOrDefault((connection.Id,remote));}
+            var queue=shared.Queue.Select(e=>e with{TrackId=LocalId(e.TrackId,e.ContentHash)}).ToArray();
+            var playing=shared.Track is {} incoming?LocalId(incoming.Id,incoming.ContentHash):0;
             var local=playing>0?await tracks.GetByIdAsync(playing,ct):null;
+            if(local!=null&&peerAudioTracks.Values.Contains(local.Id))await RegisterPeerPlaybackScopeAsync(local,grant,ct);
+            if(shared.Mix is {} remoteMix)try{await PreparePeerMixAsync(grant.RootId,connection,remoteMix,ct);}catch(Exception ex) when(ex is HttpRequestException or IOException or KeyNotFoundException){/* Keep original audio available if the remote mix has just expired. */}
             await context.Response.WriteAsJsonAsync(shared with{RootId=grant.RootId,Queue=queue,Track=local==null?null:SharedDto(local,groupState),ContinuousAudioKey=null},ct);return;
         }
         await roomGate.WaitAsync(ct);

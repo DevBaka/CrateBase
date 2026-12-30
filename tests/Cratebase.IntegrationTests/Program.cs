@@ -8,6 +8,7 @@ using Cratebase.Data.Repositories;
 using Cratebase.Import;
 using Cratebase.Scanning;
 using Cratebase.Tagging;
+if(args.Contains("--remote-playback-checks")){await SessionSourcesChecks.RunRemotePlaybackAsync();return;}
 if(args.Length==5&&args[0]=="--automatic-update-child"){await AutomaticUpdateChecks.ChildAsync(args[1],args[2],args[3],args[4]);return;}
 if(args.Contains("--automatic-update-checks")){await AutomaticUpdateChecks.RunAsync();return;}
 if(args.Contains("--music-discovery-live-checks")){await MusicDiscoveryChecks.LiveAsync();return;}

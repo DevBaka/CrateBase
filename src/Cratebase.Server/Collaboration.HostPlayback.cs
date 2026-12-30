@@ -14,6 +14,7 @@ public sealed partial class Collaboration
     }
     private async Task<RoomAudioContinuation?> AudioContinuation(CollabGrant grant,CollabRoomState response,CancellationToken ct)
     {
+        if(response.Mix is {} remote&&response.PositionMs<remote.Markers.StartMs&&peerMixFiles.TryGetValue((grant.RootId,remote.Key),out var remoteFile)&&File.Exists(remoteFile))return new(remoteFile,remote.Markers.StartMs,remote.Markers.StartMs);
         if(response.Mix is {} pending&&response.PositionMs<pending.Markers.StartMs)
         {
             await roomGate.WaitAsync(ct);try
@@ -40,6 +41,7 @@ public sealed partial class Collaboration
         if(track!=null)track=await RoomDuration(track,settings,ct);
         string? path=null;if(track!=null){var rootsList=await roots.GetAllAsync(ct);path=LibraryServer.ContainedPath(rootsList.First(r=>r.Id==track.LibraryRootId).Path,track.RelativePath);}
         await roomGate.WaitAsync(ct);try{if(response.Mix!=null&&response.PositionMs>=response.Mix.Markers.StartMs&&rooms.TryGetValue(root,out var room)&&room.MixJob?.IsCompletedSuccessfully==true)path=room.MixJob.Result.File;}finally{roomGate.Release();}
+        if(response.Mix is {} remoteMix&&response.PositionMs>=remoteMix.Markers.StartMs&&peerMixFiles.TryGetValue((root,remoteMix.Key),out var remotePath))path=remotePath;
         return (track,path,response,await AudioContinuation(grant,response,ct));
     }
     internal async Task ControlHostRoom(RemotePlaybackCommand input,StreamCache cache,ServerSettings settings,CancellationToken ct)

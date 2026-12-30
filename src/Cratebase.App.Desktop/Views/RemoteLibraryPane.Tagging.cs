@@ -15,9 +15,9 @@ public sealed partial class RemoteLibraryPane
     public long? LocalCopyId {get;private set;}
     private int? integrationOffset;private string? integrationSearch;
     public async Task PlayFromIntegrationAsync(long id,int offset,string? filter,CancellationToken ct)
-    {var serial=playSerial;var track=await client.TrackAsync(peer,id,ct);if(serial!=playSerial)throw new InvalidOperationException("Wiedergabe inzwischen geändert.");integrationOffset=offset;integrationSearch=filter;await PlaySourceAsync(track);}
-    public double PositionMs=>audio?.Position.TotalMilliseconds??0;
-    public void ToggleRemotePlayback(){if(audio?.State==Cratebase.Core.Abstractions.PlaybackState.Playing)audio.Pause();else audio?.Play();}
+    {var serial=playSerial;var track=await client.TrackAsync(peer,id,ct);if(serial!=playSerial)throw new InvalidOperationException("Wiedergabe inzwischen geändert.");integrationOffset=offset;integrationSearch=filter;await PlaySourceAsync(track,true);}
+    public double PositionMs=>UsesWorkspacePlayer?workspacePosition?.Invoke()??0:audio?.Position.TotalMilliseconds??0;
+    public void ToggleRemotePlayback(){if(UsesWorkspacePlayer){workspaceToggle?.Invoke();return;}if(audio?.State==Cratebase.Core.Abstractions.PlaybackState.Playing)audio.Pause();else audio?.Play();}
     public async Task StepRemotePlaybackAsync(int delta)
     {
         if(integrationOffset is {} offset)

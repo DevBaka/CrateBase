@@ -40,6 +40,28 @@ Die normalen Player-Tagbuttons können während eines Remote-Vorhörens den Remo
 
 Die Anzeige unterscheidet aktive Wiedergabe, lediglich verbunden, eigene Session und unbestätigten Status. Ein offener Netzwerkstream allein wird nicht als Beweis für aktives Mithören gewertet. Veraltete Heartbeats werden nach kurzer Zeit als unbestätigt angezeigt. Die App kann den Zustand ihrer Wiedergabe melden, nicht feststellen, ob physisch jemand Kopfhörer trägt.
 
+## Entfernte Songs auf einem PC ohne eigene Musik hören
+
+Ein Doppelklick in einer Remote-Quelle verwendet die aktuell gewählte Session.
+Mit **Solo abspielen** wird der gemeinsame Raum verlassen und nur auf diesem PC
+abgespielt. Titel, Wiedergabeuhr und RGB-Waveform erscheinen im normalen Player.
+Der Empfänger benötigt weder den Laufwerksbuchstaben des Besitzers noch eine
+vorherige lokale Collection-Kopie des Songs.
+
+Für die Wiedergabe wird eine private komprimierte Audiokopie vorbereitet. Beim
+ersten Laden kann daher je nach Verbindung und notwendiger Konvertierung etwas
+Wartezeit entstehen; die App zeigt dies an. Der Cache ist auf etwa 1 GiB begrenzt,
+erscheint nicht als Musikordner und erzeugt keine persönliche Collection oder
+eigenen Tags. Auch reine Streaming-Freigaben werden unterstützt. Beim Taggen
+wird weiterhin die gesondert berechtigte Übernahme des Originals verwendet.
+
+Im Shared Listening startet der Client den Song beim zuständigen Raumbesitzer;
+der lokale Desktop erhält auch ohne vorhandene Collection-Spiegeldatei eine
+abspielbare Cache-Datei. Ein Wechsel zu Solo wird nicht durch verspätete
+Hörraum-Abfragen wieder überschrieben. Fehler beim Laden werden sowohl in der
+Remote-Liste als auch in der Hauptstatuszeile angezeigt. Host und Client sollten
+denselben aktuellen Softwarestand verwenden.
+
 Neue Steueraktionen verwenden den Anzeigenamen des Clients, nicht den Namen der Einladung. Die bisherige Einladung kann weiterhin anders heißen. Der Hinweis **letzte Steuerung** beschreibt die letzte Aktion und ist keine Behauptung, dass ausschließlich diese Person den Titel hört. Sichtbarkeitseinstellungen bleiben individuell.
 
 Die Quellen-/Präsenzaktualisierung läuft unabhängig von der Audio-Uhr und von großen Bibliothekssynchronisierungen. Freigabewahl, Anzeigename und Rückkanal werden gespeichert. Beim normalen App-Neustart werden ausgewählte Session-Quellen wieder angeboten. Ausdrücklich beendete Session-Freigaben werden nicht vom Hintergrunddienst neu angelegt. Dauerhafte PC-Freigaben und Einladungen lassen sich weiterhin gezielt verwalten und widerrufen.
