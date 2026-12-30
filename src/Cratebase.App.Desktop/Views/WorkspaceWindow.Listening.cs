@@ -1,4 +1,4 @@
-using Avalonia;
+﻿using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Data;
 using Avalonia.Layout;
@@ -24,18 +24,19 @@ public sealed partial class WorkspaceWindow
         async Task WriteAsync(){await previous;await Safe(async()=>{if(session==null){session=_desktopListeningSession;if(session==null){var created=await ListeningHistory.CreateAsync("Desktop-Session",source);_desktopListeningSession=session=created.Id;}}await ListeningHistory.AppendAsync(session.Value,Guid.NewGuid(),track);});}
     }
     private CancellationTokenSource? _libraryPlayRequest;
-    private async Task StartLibraryPlaybackAsync(Track track,IReadOnlyList<Track> queue,LibraryTarget target)
+    private Task StartLibraryPlaybackAsync(Track track,IReadOnlyList<Track> queue,LibraryTarget target)=>StartLibraryPlaybackWithQueryAsync(track,queue,target,null);
+    private async Task StartLibraryPlaybackWithQueryAsync(Track track,IReadOnlyList<Track> queue,LibraryTarget target,TrackQuery? requestedQuery)
     {
         StopRemoteBrowserAudio();
         _libraryPlayRequest?.Cancel();using var request=new CancellationTokenSource();_libraryPlayRequest=request;
-        try{await StartSelectedLibraryTrackAsync(track,queue,target,request.Token);}
+        try{await StartSelectedLibraryTrackAsync(track,queue,target,request.Token,requestedQuery);}
         catch(OperationCanceledException) when(request.IsCancellationRequested){}
         finally{if(ReferenceEquals(_libraryPlayRequest,request))_libraryPlayRequest=null;}
     }
-    private async Task StartSelectedLibraryTrackAsync(Track track,IReadOnlyList<Track> queue,LibraryTarget target,CancellationToken ct)
+    private async Task StartSelectedLibraryTrackAsync(Track track,IReadOnlyList<Track> queue,LibraryTarget target,CancellationToken ct,TrackQuery? requestedQuery=null)
     {
         var pane=_panes[_active].Source==target?_panes[_active]:_panes.FirstOrDefault(p=>p.Source==target)??_panes[_active];
-        var source=new TrackQuery(target,pane.Search,pane.Sort,pane.Descending,Filters:pane.Options.Filters.ToArray(),SearchField:pane.SearchField);
+        var source=requestedQuery??new TrackQuery(target,pane.Search,pane.Sort,pane.Descending,Filters:pane.Options.Filters.ToArray(),SearchField:pane.SearchField);
         // Explicit selection never falls through to an unrelated row. Automatic
         // continuation and DJ candidate rejection have their own skip behavior.
         var roots=await _roots.GetAllAsync(ct);string? selectedPath=null;string? recovery=null;long? resolvedFromId=null;
@@ -69,7 +70,7 @@ public sealed partial class WorkspaceWindow
             if(recovery!=null)Status(recovery);return;
         }
         if(_listeningTarget!=target){_listeningTarget=target;_listeningSource=target.Name;_desktopListeningSession=(await ListeningHistory.CreateAsync(target.Name,target.Name,ct:ct)).Id;}
-        ct.ThrowIfCancellationRequested();_soloPlaybackQuery=source;_soloPlaybackOffset=queue.Count;_soloPlaybackPool=null;
+        ct.ThrowIfCancellationRequested();_soloPlaybackQuery=source;_soloPlaybackOffset=(requestedQuery?.Offset??0)+queue.Count;_soloPlaybackPool=null;
         _player.ShuffleEnabled=_settings.ShufflePlayback;await _player.PlayAsync(track,_settings.ExcludeAcapellaInstrumental?queue.Where(t=>t.Id==track.Id||!ShufflePreferences.IsIsolatedPart(t)).ToArray():queue);_player.SetContinuation(ContinueSoloAsync);if(recovery!=null)Status(recovery);
     }
     private async Task AutoShuffleDialogAsync()

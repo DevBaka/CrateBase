@@ -1,4 +1,4 @@
-using System.Net;
+﻿using System.Net;
 using System.Net.Http.Json;
 using System.Net.Sockets;
 using System.Text.Json;
@@ -66,9 +66,128 @@ internal static class SessionSourcesChecks
         Check((await host.Query.TotalsAsync(new(new(LibraryTargetKind.PersonalCollection,"Personal")))).Count==0,"A friend's session tags never become the host's personal collection");
         var remote=nativePage.Tracks[0];await visiting.PublishReviewAsync(folderPeer,remote.Id,new(Oldschool:true));await visiting.SavePersonalAsync(folderPeer.Cached!.HostId,remote,new(Oldschool:true));
         var personal=await guest.Query.QueryAsync(new(new(LibraryTargetKind.PersonalCollection,"Personal")));Check(personal.Count==1&&personal[0].Oldschool&&!personal[0].Dark,"Native self-tagging imports into local shared storage and personal selection without claiming the owner's tags");
+        host.Server.EnableHeadlessHomeAssistant();await host.Store.SetDesktopListeningAsync(true,true,CancellationToken.None,shared.RootId);
+        using(var ha=new HttpClient{BaseAddress=host.Address})
+        {
+            ha.DefaultRequestHeaders.Authorization=new("Bearer",host.Settings.AccessKey);
+            var browse=(await ha.GetFromJsonAsync<LibraryServer.HaLibraryPage>("api/home-assistant/library"))!;
+            var offered=browse.Items.Single(i=>i.Title.StartsWith(publicFolder,StringComparison.Ordinal));
+            var remotePage=(await ha.GetFromJsonAsync<LibraryServer.HaLibraryPage>("api/home-assistant/library?node="+Uri.EscapeDataString(offered.Id)))!;
+            var chosen=remotePage.Items.Single(i=>i.Playable);var response=await ha.PostAsJsonAsync("api/home-assistant/play",new LibraryServer.HaPlay(chosen.Id));if(!response.IsSuccessStatusCode)throw new Exception(await response.Content.ReadAsStringAsync());
+            var haState=await response.Content.ReadFromJsonAsync<JsonElement>();Check(haState.GetProperty("title").GetString()=="Offered Techno"&&haState.GetProperty("playing").GetBoolean(),"HA on the central host browses an online PC's folder and plays its selected song in the shared room");
+        }
         await owner.Store.RemoveLocalSessionSourcesAsync(localRoot);await publishing.RefreshSessionSourcesNowAsync(main);
         Check(host.Store.AvailableSessionPeers.Length==0,"Host desktop removes withdrawn participant sources");
         var updated=await browser.GetFromJsonAsync<JsonElement>("web/session");Check(updated.GetProperty("sources").GetArrayLength()==1&&!(await browser.GetAsync($"web/api/tracks?source={index}&node={catalog.RootId}")).IsSuccessStatusCode,"Leaving or withdrawing removes session sources and immediately denies old browser bindings");
+    }
+    public static async Task RunPcSetupAsync()
+    {
+        await CheckFolderIndexAsync();
+        await CheckStorageAsync();
+        await using var host=await Fixture.Create();await using var guest=await Fixture.Create();
+        var hostCollection=await host.Store.CreateAsync("Shared Collection");await host.Store.EnableSharedAsync(hostCollection.RootId,Path.Combine(host.Directory,"shared"));
+        var hostFolder=Path.Combine(host.Directory,"Musik");var guestFolder=Path.Combine(guest.Directory,"Musik");var hostPrivate=Path.Combine(host.Directory,"privat");var guestPrivate=Path.Combine(guest.Directory,"privat");
+        foreach(var folder in new[]{hostFolder,guestFolder,hostPrivate,guestPrivate})System.IO.Directory.CreateDirectory(folder);
+        var hostId=await AddTone(host,hostFolder,"Baka selected",180);var guestId=await AddTone(guest,guestFolder,"MrsHetzer selected",220);var privateHostId=await AddTone(host,hostPrivate,"PRIVATE BAKA",330);await AddTone(guest,guestPrivate,"PRIVATE MRS",440);
+        var group=await host.Lists.CreateAsync("VirtualDJ · Test",PlaylistNodeType.Folder,null);var sub=await host.Lists.CreateAsync("Techno",PlaylistNodeType.Folder,group.Id);var list=await host.Lists.CreateAsync("Dark",PlaylistNodeType.Playlist,sub.Id);await host.Lists.AddTracksAsync(list.Id,[hostId]);
+        var hChoices=await host.Server.PcShareChoicesAsync();var gChoices=await guest.Server.PcShareChoicesAsync();
+        var setup=await host.Server.CreatePcHostAsync(host.Address.ToString()+"web/","Baka",[hChoices.Single(c=>c.Target.Path==hostFolder).Key,"dj","club"]);
+        var offeredBefore=await host.Store.ReadAsync();var grantCount=offeredBefore.Grants.Count;await host.Store.PublishSessionChoicesAsync(hostCollection.RootId,new(host.Settings.Port,[host.Address.ToString()]),offeredBefore.SessionShareSelections[hostCollection.RootId]);
+        Check((await host.Store.ReadAsync()).Grants.Count==grantCount,"Refreshing grouped DJ/Club shares retains existing invitations instead of constantly replacing sources");
+        var decoded=CollabPairing.Decode(setup.Invitation!);Check(decoded.PcSetup&&decoded.Address==host.Address.ToString(),"Wizard creates a directly usable web invitation; /web/ addresses normalize to the existing host port");
+        var tested=await guest.Server.TestPcInvitationAsync(setup.Invitation!);Check(tested.OwnerName=="Baka","A full copied web link can be tested without manually unpacking invitation codes");
+        var joined=await guest.Server.JoinPcHostAsync(setup.Invitation!,"MrsHetzer",[gChoices.Single(c=>c.Target.Path==guestFolder).Key],collectionDirectory:Path.Combine(guest.Directory,"shared"));
+        var guestState=await guest.Store.ReadAsync();var hostState=await host.Store.ReadAsync();
+        Check(guestState.Relay.Enabled&&new Uri(guestState.Relay.Address).Authority==host.Address.Authority,"The joining PC uses the already reachable host as its outbound-only relay");
+        var reciprocal=guestState.ReciprocalInvitations[joined.Peer!.Id];
+        Check(reciprocal.Addresses!.All(a=>a.StartsWith(host.Address+"share/",StringComparison.Ordinal)),"Every return route points to the host; no guest LAN address, extra forwarded port or P2P traversal is needed");
+        var hRemote=hostState.Connections.Single(p=>p.Cached?.SourceKind=="folder"&&p.Cached.OwnerName=="MrsHetzer");var gRemote=guestState.Connections.Single(p=>p.Cached?.SourceKind=="folder"&&p.Cached.OwnerName=="Baka");
+        using var hClient=new CollaborationClient(host.Store,host.Tracks,host.Roots,host.Lists);using var gClient=new CollaborationClient(guest.Store,guest.Tracks,guest.Roots,guest.Lists);
+        var hPage=await hClient.PageAsync(hRemote,hRemote.Cached!.RootId);var gPage=await gClient.PageAsync(gRemote,gRemote.Cached!.RootId);
+        Check(hPage.Tracks.Single().Id==guestId&&gPage.Tracks.Single().Id==hostId,"Both desktops browse the other's selected folder through the connection");
+        Check(hRemote.Cached.SourcePathLabel==guestFolder&&gRemote.Cached.SourcePathLabel==hostFolder,"Remote catalogs expose the explicitly selected folder label and the correct owner");
+        var root=Cratebase.App.Desktop.Views.WorkspaceWindow.BuildRemoteBrowserRoot(hRemote);Check(root.Target.Name==guestFolder+" · Remote MrsHetzer","The normal folder tree displays Path · Remote Owner");
+        var remoteGroup=guestState.Connections.Single(p=>p.Cached?.Name=="VirtualDJ · Test");var hierarchy=Cratebase.App.Desktop.Views.WorkspaceWindow.BuildRemoteBrowserRoot(remoteGroup);Check(hierarchy.Children.Single().Children.Single().Target.Name=="Dark","Remote collection subfolders and playlists retain their complete hierarchy");
+        using(var audio=await hClient.StreamAsync(hRemote,guestId,160)){Check((await audio.Content.ReadAsByteArrayAsync()).Length>1000,"Host streams real audio back from the guest over the outbound relay");}
+        Check((await guest.Query.TotalsAsync(new(new(LibraryTargetKind.Collection,"All")))).Count==2,"Browsing a music folder does not copy the other machine's complete library");
+        var localRoot=await guest.Store.LocalSessionRootAsync(joined.Peer);var remoteRoot=decoded.SharedId!.Value;var rootId=(await host.Store.ReadAsync()).Collections.Single(c=>c.Id==remoteRoot).RootId;
+        var marked=await gClient.SetRemoteFlagAsync(gRemote,gPage.Tracks.Single(),"dark",true);
+        var savedRoots=await guest.Roots.GetAllAsync();var ownRoot=savedRoots.Single(r=>r.Id==marked.Local.LibraryRootId);var ownFile=Path.GetFullPath(Path.Combine(ownRoot.Path,marked.Local.RelativePath));
+        Check(ownFile.StartsWith(Path.GetFullPath(guest.Directory)+Path.DirectorySeparatorChar,StringComparison.OrdinalIgnoreCase)&&File.Exists(ownFile),"Tagging a remote song automatically saves a real copy in this client's collection directory");
+        Check((await guest.Query.QueryAsync(new(new(LibraryTargetKind.PersonalCollection,"Personal")))).Any(t=>t.Id==marked.Local.Id&&t.Dark),"The downloaded track appears in the tagger's personal collection");
+        var clubbed=await gClient.SetRemoteFlagAsync(gRemote,gPage.Tracks.Single(),"club",true);Check(clubbed.Local.Id==marked.Local.Id&&(await guest.Query.QueryAsync(new(new(LibraryTargetKind.ClubCollection,"Club")))).Any(t=>t.Id==clubbed.Local.Id),"Further tags reuse the same copy; Club membership is applied without another download");
+        File.Delete(ownFile);var recovered=await gClient.SetRemoteFlagAsync(gRemote,gPage.Tracks.Single(),"banger",true);var recoveredRoot=(await guest.Roots.GetAllAsync()).Single(r=>r.Id==recovered.Local.LibraryRootId);
+        Check(File.Exists(Path.Combine(recoveredRoot.Path,recovered.Local.RelativePath))&&recovered.Local.Dark&&recovered.Local.ClubReady&&recovered.Local.Banger,"A deleted local copy is fetched again while preserving all of this user's own tags");
+        var hostOriginal=await host.Tracks.GetByIdAsync(hostId);Check(hostOriginal!=null,"Remote tagging leaves the owner's original track in place");
+        var readKey=await host.Store.InviteSourceAsync(new(LibraryTargetKind.Directory,"Nur ansehen",Path:hostPrivate),"No copy",new(true),DateTime.UtcNow.AddHours(1),true);
+        var readPeer=await gClient.ConnectAsync("No copy",new(host.Address.ToString(),readKey,Encrypted:true),false);var readTrack=await gClient.TrackAsync(readPeer,privateHostId);
+        try{await gClient.SetRemoteFlagAsync(readPeer,readTrack,"dark",true);throw new Exception("Copy-disabled source was silently tagged");}catch(IOException){}
+        Check(!(await guest.Store.ReadAsync()).PersonalTags.ContainsKey(Collaboration.TrackIdentity((await host.Store.ReadAsync()).HostId,privateHostId)),"Without copy permission no successful own tag is recorded for an unavailable local song");
+        await gClient.RefreshSessionSourcesNowAsync(joined.Peer);
+        Check(host.Store.AvailableSessionPeers.Any(p=>p.Cached?.OwnerName=="MrsHetzer"&&p.Cached.SourceKind=="folder"),"Participant folders also appear automatically among shared-session offers");
+        var invite=(await host.Store.ReadAsync()).Grants.Single(g=>g.RootId==rootId&&g.KeyHash==Collaboration.Hash(decoded.Key));await host.Store.UpdateRightsAsync(invite.Id,invite.Rights,label:"tmb");
+        var currentRoom=await gClient.RoomAsync(joined.Peer);var changed=await gClient.RoomCommandAsync(joined.Peer,new("mode",currentRoom.Revision,Guid.NewGuid(),PlaybackMode:"order"));Check(changed.ChangedBy=="MrsHetzer","The actor is the authenticated client's chosen name, not the old invitation label tmb");
+        await host.Server.SetListeningModeAsync(true,true,selectedRoot:rootId);
+        await host.Store.ControlHostRoom(new("pause"),new StreamCache(Path.Combine(host.Directory,"control-cache")),host.Settings,default);
+        Check((await host.Server.ReadListeningRoomAsync(rootId)).ChangedBy=="Baka","The host's own controls use its native identity instead of selecting the first guest invitation named tmb");
+        guest.Store.HostPresence(true,"Song","Artist");await gClient.UpdatePresenceAsync(joined.Peer,true);var participants=await host.Store.DesktopParticipantsAsync(rootId);
+        Check(participants.Any(p=>p.Name=="MrsHetzer"&&p.Listening),"Real desktop playback reports the correct participant as listening");
+        guest.Store.HostPresence(false);await gClient.UpdatePresenceAsync(joined.Peer,false);participants=await host.Store.DesktopParticipantsAsync(rootId);Check(participants.Any(p=>p.Name=="MrsHetzer"&&!p.Listening),"A paused desktop remains connected without claiming to listen");
+        var map=(System.Collections.IDictionary)typeof(Collaboration).GetField("listeners",System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic)!.GetValue(host.Store)!;
+        foreach(System.Collections.DictionaryEntry entry in map)if(((CollabPresence)entry.Value!).Name=="MrsHetzer")map[entry.Key]=((CollabPresence)entry.Value!) with{Listening=true,LastSeenUtc=DateTime.UtcNow.AddSeconds(-20)};
+        participants=await host.Store.DesktopParticipantsAsync(rootId);Check(participants.Where(p=>p.Name=="MrsHetzer").All(p=>!p.Listening&&p.Status=="unconfirmed"),"Stale presence is explicitly unconfirmed instead of being presented as active listening");
+        using var web=new HttpClient();var route=CollabRelayAgent.ShareAddress(guestState.Relay);
+        using(var bad=new HttpRequestMessage(HttpMethod.Post,guestState.Relay.Address+$"relay/v1/{guestState.Relay.DeviceId:N}/poll")){bad.Headers.Authorization=new("Bearer",new string('F',64));Check((await web.SendAsync(bad)).StatusCode==HttpStatusCode.Unauthorized,"Guessing a reverse device ID never grants access to its request queue");}
+        await host.Store.RevokeAsync(invite.Id);Check((await web.GetAsync(route+"api/collab/v1/catalog")).StatusCode==HttpStatusCode.ServiceUnavailable,"Revoking the invitation immediately removes its reverse relay registration");
+        Console.WriteLine("PASS: two-PC wizard, host-only reachability, bidirectional folders/audio, playlist hierarchy, real actor names, presence and revocation");
+    }
+    private static async Task CheckStorageAsync()
+    {
+        await using var f=await Fixture.Create();var original=Path.Combine(f.Directory,"Originals");Directory.CreateDirectory(original);
+        var id=await AddTone(f,original,"Keep original",180);await f.Query.SetFlagAsync([id],"dark",true);await f.Query.RecordPersonalFlagAsync([id],"dark",true);
+        var first=await f.Store.CreateAsync("First");first=await f.Store.EnableSharedAsync(first.RootId,Path.Combine(f.Directory,"old-first"));
+        var second=await f.Store.CreateAsync("Second");second=await f.Store.EnableSharedAsync(second.RootId,Path.Combine(f.Directory,"old-second"));
+        var copy1=await f.Store.AddToSharedAsync(first.Id,(await f.Tracks.GetByIdAsync(id))!);var copy2=await f.Store.AddToSharedAsync(second.Id,(await f.Tracks.GetByIdAsync(id))!);
+        await f.Query.RecordPersonalFlagAsync([copy1.Id],"dark",true);
+        var ownList=await f.Lists.CreateAsync("Keep playlist",PlaylistNodeType.Playlist,first.RootId);await f.Lists.AddTracksAsync(ownList.Id,[copy1.Id]);
+        try{await f.Store.PlanStorageAsync(original);throw new Exception("Original library accepted as store destination");}catch(ArgumentException){}
+        var target=Path.Combine(f.Directory,"one-store");var moved=await f.Store.MoveStorageAsync(target);
+        var roots=(await f.Roots.GetAllAsync()).ToDictionary(r=>r.Id);var a=(await f.Tracks.GetByIdAsync(copy1.Id))!;var b=(await f.Tracks.GetByIdAsync(copy2.Id))!;
+        Check(moved.Moved==2&&roots[a.LibraryRootId].Path==target&&roots[b.LibraryRootId].Path==target&&Path.GetDirectoryName(Path.Combine(target,a.RelativePath))==target,"A single flat file store replaces per-collection directories");
+        Check(a.Dark&&(await f.Query.QueryAsync(new(new(LibraryTargetKind.Playlist,"Keep",ownList.Id)))).Single().Id==copy1.Id,"Moving storage preserves track IDs, own tags and playlist memberships");
+        Check(File.Exists(Path.Combine(original,"Keep original.wav"))&&!(Directory.Exists(first.Directory!)||Directory.Exists(second.Directory!)),"Only managed copies move; original music stays in place and empty old collection folders are removed");
+        var after=await f.Store.ReadAsync();Check(after.Collections.Where(c=>c.Shared).All(c=>c.Directory==target)&&after.CollectionStorageDirectory==target,"Every shared collection points at the chosen common store after the move");
+        var again=await f.Store.MoveStorageAsync(Path.Combine(f.Directory,"moved-again"));Check(again.Moved==2&&File.Exists(Path.Combine(original,"Keep original.wav")),"Storage can be moved again without dropping mappings or moving the original library");
+    }
+    private static async Task CheckFolderIndexAsync()
+    {
+        await using var f=await Fixture.Create();
+        var music=Path.Combine(f.Directory,"Musik");System.IO.Directory.CreateDirectory(music);
+        var id=await AddTone(f,f.Directory,"Existing",180);var track=(await f.Tracks.GetByIdAsync(id))!;
+        File.Move(Path.Combine(f.Directory,track.RelativePath),Path.Combine(music,track.RelativePath));
+        track.RelativePath="Musik/"+track.RelativePath;await f.Tracks.RelocateFileAsync(id,track.LibraryRootId,track.RelativePath);await f.Query.SetFlagAsync([id],"dark",true);
+        var volume=await f.Roots.AddOrGetAsync(Path.GetPathRoot(f.Directory)!,"Imported volume");
+        await f.Tracks.RelocateFileAsync(id,volume.Id,Path.GetRelativePath(volume.Path,Path.Combine(music,Path.GetFileName(track.RelativePath))).Replace('\\','/'));
+        var rootCount=(await f.Roots.GetAllAsync()).Count;
+        var choices=await f.Server.PcShareChoicesAsync();
+        Check(!choices.Any(c=>c.Target.Kind==LibraryTargetKind.Directory&&c.Target.Path==Path.GetPathRoot(f.Directory)),"Wizard never offers volume roots as music shares");
+        Check(choices.Count(c=>c.Key=="dj")==1&&!choices.Any(c=>c.Key.StartsWith("collection:")),"DJ libraries use one opt-in choice instead of listing every playlist folder");
+        try{await f.Server.AddPcShareFolderAsync(Path.GetPathRoot(f.Directory)!);throw new Exception("Volume share accepted");}catch(ArgumentException){}
+        try{await f.Store.InviteSourceAsync(new(LibraryTargetKind.Directory,"Drive",Path:Path.GetPathRoot(f.Directory)),"Drive",new(true,true),DateTime.UtcNow.AddHours(1),true);throw new Exception("Volume invite accepted");}catch(DirectoryNotFoundException){}
+        var gate=(SemaphoreSlim)typeof(LibraryServer).GetField("pcIndexGate",System.Reflection.BindingFlags.NonPublic|System.Reflection.BindingFlags.Instance)!.GetValue(f.Server)!;
+        await gate.WaitAsync();
+        try
+        {
+            await f.Server.AddPcShareFolderAsync(music).WaitAsync(TimeSpan.FromSeconds(2));
+            choices=await f.Server.PcShareChoicesAsync();Check(choices.Any(c=>c.Target.Path==music)&&f.Server.PcFolderIndexes.Length==1,"Folder registration returns while indexing is queued; the exact subfolder is immediately selectable");
+            var key=await f.Store.InviteSourceAsync(choices.Single(c=>c.Target.Path==music).Target,"Music",new(true,true),DateTime.UtcNow.AddHours(1),true);
+            using var client=new CollaborationClient(f.Store,f.Tracks,f.Roots,f.Lists);var peer=await client.OpenSessionSourceAsync(new(f.Address.ToString(),key,Encrypted:true));
+            Check((await client.PageAsync(peer,peer.Cached!.RootId)).Tracks.Single().Id==id,"Already indexed tracks remain available before the background scan can run");
+        }
+        finally{gate.Release();}
+        var deadline=DateTime.UtcNow.AddSeconds(12);while(!f.Server.PcFolderIndexes.Single().Stage.StartsWith("bereit")){await Task.Delay(20);if(DateTime.UtcNow>deadline)throw new Exception("Background index did not finish: "+f.Server.PcFolderIndexes.Single());}
+        Check((await f.Roots.GetAllAsync()).Count==rootCount&&(await f.Tracks.GetByIdAsync(id))!.Dark&&f.Server.PcFolderIndexes.Single().Progress.FilesUnchanged==1,"Incremental subfolder scan reuses the imported root and preserves track IDs and own tags without duplicate rows");
+        f.Server.PausePcFolderIndexes();
     }
     private static async Task<long> AddTone(Fixture f,string directory,string title,int hz)
     {

@@ -1,7 +1,7 @@
 using System.Text.Json;
 using Microsoft.AspNetCore.Http;
 namespace Cratebase.Server;
-public sealed record SessionQueueRequest(Guid SourceId,long TrackId,string Action,long Revision,Guid Operation,long? Node=null,string? Search=null,string? Options=null,int StartOffset=-1);
+public sealed record SessionQueueRequest(Guid SourceId,long TrackId,string Action,long Revision,Guid Operation,long? Node=null,string? Search=null,string? Options=null,int StartOffset=-1,Guid? ClientId=null,string? ActorName=null);
 public sealed partial class Collaboration
 {
     private readonly System.Collections.Concurrent.ConcurrentDictionary<(Guid Source,long Remote),long> sessionAliases=new();
@@ -43,6 +43,6 @@ public sealed partial class Collaboration
         var id=await PrepareSessionRoomTrackAsync(grant.RootId,input.SourceId,input.TrackId,ct);
         var descriptor=FindSessionSource(grant.RootId,input.SourceId)!;
         var origin=new RoomSource(grant.Id,input.Node??0,input.Search??"",input.TrackId,input.Options){SessionSourceId=input.SourceId,Offset=input.StartOffset<0?-1:input.StartOffset+1,Label=descriptor.Participant+" · "+descriptor.Name};
-        var result=await LocalRoom(grant,new(input.Action,input.Revision,input.Operation,id),cache,settings,ct,input.Action=="play"?origin:null);await context.Response.WriteAsJsonAsync(result,ct);
+        var result=await LocalRoom(grant,new(input.Action,input.Revision,input.Operation,id,ClientId:input.ClientId,ActorName:input.ActorName),cache,settings,ct,input.Action=="play"?origin:null);await context.Response.WriteAsJsonAsync(result,ct);
     }
 }

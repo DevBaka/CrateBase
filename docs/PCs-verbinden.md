@@ -1,0 +1,53 @@
+# Zwei Cratebase-PCs verbinden
+
+Beide PCs brauchen diese neue Version. Der Assistent steht oben unter **PCs verbinden** sowie in **Collections & Collab → PCs verbinden · Assistent**.
+
+## Baka: bereits erreichbaren Host verwenden
+
+1. **Diesen PC als erreichbaren Host einrichten** wählen.
+2. Als Anzeigename beispielsweise **Baka** eintragen.
+3. Die bereits funktionierende Adresse eintragen, beispielsweise `http://devbaka-home.duckdns.org:5874/web/`. Der Assistent verwendet denselben Serverport. Eine weitere Router-Portfreigabe für den alten Direktfreigabe-Port ist dafür nicht nötig.
+4. Die gewünschten Quellen anhaken: beispielsweise `M:\Musik`, persönliche Collection, Club Collection und **DJ-Library · Traktor / VirtualDJ inklusive Playlisten**. Die vorhandenen DJ-Playlists behalten ihre Hierarchie. Laufwerkswurzeln werden nicht angeboten.
+5. **Host einrichten & Freigabelink erstellen**, anschließend **Freigabelink kopieren**.
+
+Die Routerkonfiguration bleibt unter deiner Kontrolle. Der Assistent kann eine Adresse prüfen, aber keine Portfreigabe in einem fremden Router herstellen. Hier wird der schon erreichbare Host genutzt. Bei einer HTTPS-Adresse mit Reverseproxy muss dieser auch `/api/collab/`, `/relay/v1/` und `/share/` an denselben Cratebase-Server weiterleiten.
+
+## MrsHetzer: über den vorhandenen Host verbinden
+
+1. **Anderer PC ist erreichbar · diesen Host zum Verbinden nutzen** wählen.
+2. Eigenen Anzeigenamen, beispielsweise **MrsHetzer**, eintragen.
+3. Den vollständigen kopierten Freigabelink einfügen. Die nackte Webadresse allein enthält keine Zugriffsberechtigung. Der bisherige lange `cratebase://join/...`-Link wird ebenfalls verstanden.
+4. Eigene Quellen anhaken, etwa `C:\Musik`, persönliche Collection und importierte DJ-Playlists. Über **Musikordner auswählen · sofort freigebbar** können weitere Unterordner hinzugefügt werden. Vorhandene Index-Einträge sind sofort nutzbar; neue Dateien werden unabhängig vom Assistenten im Hintergrund ergänzt.
+5. **Verbindung testen**, danach **Verbinden und ausgewählte Quellen teilen**.
+
+Dieser PC öffnet ausgehende Verbindungen zu Bakas Host. Die Rückanfragen für seine freigegebenen Dateien laufen über diesen Host zurück. Eine eigene öffentliche IP, zusätzliche Router-Portfreigabe oder manuelle TURN-/P2P-Konfiguration am zweiten PC wird für diesen Weg nicht benötigt. Beide Apps und der Host müssen online bleiben. Ein reiner Browser-Login verbindet keine zweite Desktop-Bibliothek.
+
+## Wo die Musik erscheint
+
+Im normalen linken Browserbaum erscheinen beispielsweise:
+
+- **M:\Musik · Remote Baka** unter den Musikordnern bei MrsHetzer.
+- **C:\Musik · Remote MrsHetzer** unter den Musikordnern bei Baka.
+- **Traktor Collection · Remote Baka** beziehungsweise andere freigegebene Collections unter den Collections und Playlisten.
+
+Unterordner und Playlist-Gruppen bleiben erhalten. Das Öffnen eines Musikordners oder Vorhören lädt nicht automatisch die gesamte Bibliothek herunter. Die bestehende Synchronisierung der gemeinsamen Collection arbeitet unabhängig davon mit den ausdrücklich gemeinsam ausgewählten Dateien.
+
+Beim Taggen eines fremden Songs wird die einzelne Datei automatisch in den eigenen Collection-Ordner übernommen. Eigene Tags landen in der persönlichen Collection, getaggte Songs in der Shared Collection und mit Club markierte Songs zusätzlich in der Club Collection. Weitere Tags nutzen die vorhandene Kopie. Fehlt diese inzwischen, wird sie erneut geholt. Dafür muss die Quelle Kopieren erlauben; ohne dieses Recht wird keine erfolgreiche Übernahme vorgetäuscht. Der Assistent erstellt seine ausgewählten Quellen mit diesem Recht.
+
+Die normalen Player-Tagbuttons können während eines Remote-Vorhörens den Remote-Song bearbeiten; eine blaue Kontextzeile benennt den Zieltrack. Fremde Markierungen bleiben blau, eigene grün. Remote-IDs werden nicht als lokale Track-IDs verwendet. Dadurch kann ein gleich nummerierter lokaler Track nicht versehentlich überschrieben werden.
+
+## Teilnehmer und Anzeigenamen
+
+Die Anzeige unterscheidet aktive Wiedergabe, lediglich verbunden, eigene Session und unbestätigten Status. Ein offener Netzwerkstream allein wird nicht als Beweis für aktives Mithören gewertet. Veraltete Heartbeats werden nach kurzer Zeit als unbestätigt angezeigt. Die App kann den Zustand ihrer Wiedergabe melden, nicht feststellen, ob physisch jemand Kopfhörer trägt.
+
+Neue Steueraktionen verwenden den Anzeigenamen des Clients, nicht den Namen der Einladung. Die bisherige Einladung kann weiterhin anders heißen. Der Hinweis **letzte Steuerung** beschreibt die letzte Aktion und ist keine Behauptung, dass ausschließlich diese Person den Titel hört. Sichtbarkeitseinstellungen bleiben individuell.
+
+Die Quellen-/Präsenzaktualisierung läuft unabhängig von der Audio-Uhr und von großen Bibliothekssynchronisierungen. Freigabewahl, Anzeigename und Rückkanal werden gespeichert. Beim normalen App-Neustart werden ausgewählte Session-Quellen wieder angeboten. Ausdrücklich beendete Session-Freigaben werden nicht vom Hintergrunddienst neu angelegt. Dauerhafte PC-Freigaben und Einladungen lassen sich weiterhin gezielt verwalten und widerrufen.
+
+## Welche Links und Codes sind gemeint?
+
+Der **PC-Freigabelink** aus diesem Assistenten verbindet zwei Bibliotheken mit den ausgewählten Quellen. Der **Code unter „Meine Audiogeräte verbinden“** verbindet hingegen einen eigenen Browser beziehungsweise ein eigenes Ausgabegerät zur Fernsteuerung; er ist keine Einladung für einen zweiten Nutzer-PC. Der **Handy-Server-Zugang** ist wiederum ein separater Zugang für die mobile App. Diese Zugänge erfüllen unterschiedliche Aufgaben.
+
+## Prüfung
+
+`--pc-connection-checks` prüft zwei isolierte Desktop-Server mit Rückfreigaben ausschließlich über den Host: Ordnerzugriff in beide Richtungen, Playlist-Hierarchie, Audio größer als das normale JSON-Anfragelimit, Nutzerzuordnung, Präsenz, automatischen Download beim Taggen, Wiederfinden gelöschter Kopien sowie fehlende Kopierrechte und Widerruf. `--session-sources-checks`, `--collab-web-checks` und `--collaboration-sync-checks` prüfen die bestehenden Wege. `--recorder-checks` umfasst den Assistenten und die sichere Remote-Tag-Zuordnung in der Desktop-Oberfläche.

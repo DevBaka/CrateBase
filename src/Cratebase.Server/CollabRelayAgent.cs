@@ -28,11 +28,13 @@ public sealed class CollabRelayAgent(CollabRelaySettings settings,Func<CollabRel
     }
     private async Task Work()
     {
+        var announced=false;
         while(!stop.IsCancellationRequested)
         {
             try
             {
                 using var timeout=CancellationTokenSource.CreateLinkedTokenSource(stop.Token);timeout.CancelAfter(TimeSpan.FromSeconds(35));
+                if(!announced){using var hello=Request("ready");using var accepted=await http.SendAsync(hello,timeout.Token);if(accepted.StatusCode!=HttpStatusCode.NotFound)accepted.EnsureSuccessStatusCode();announced=true;Status="Verbunden";}
                 using var poll=Request("poll");using var response=await http.SendAsync(poll,HttpCompletionOption.ResponseHeadersRead,timeout.Token);
                 if(response.StatusCode==HttpStatusCode.NoContent){Status="Verbunden";continue;}
                 response.EnsureSuccessStatusCode();
@@ -42,7 +44,7 @@ public sealed class CollabRelayAgent(CollabRelaySettings settings,Func<CollabRel
                 Status="Verbunden";await Reply(work,stop.Token);
             }
             catch(OperationCanceledException) when(stop.IsCancellationRequested){break;}
-            catch(Exception){Status="Relay nicht erreichbar oder Gerät nicht zugelassen";try{await Task.Delay(3000,stop.Token);}catch(OperationCanceledException){break;}}
+            catch(Exception){announced=false;Status="Relay nicht erreichbar oder Gerät nicht zugelassen";try{await Task.Delay(3000,stop.Token);}catch(OperationCanceledException){break;}}
         }
     }
     private async Task Reply(CollabRelayRequest work,CancellationToken ct)

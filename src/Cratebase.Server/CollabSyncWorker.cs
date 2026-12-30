@@ -4,9 +4,25 @@ namespace Cratebase.Server;
 
 public sealed class CollabSyncWorker(Collaboration store,ITrackRepository tracks,ILibraryRootRepository roots,IPlaylistRepository playlists):IAsyncDisposable
 {
-    private readonly CancellationTokenSource stop=new();private Task? loop;
+    private readonly CancellationTokenSource stop=new();private Task? loop,sourcesLoop;
     public ConcurrentDictionary<Guid,string> Status {get;}=new();
-    public void Start(){loop??=Task.Run(Run);}
+    public void Start(){loop??=Task.Run(Run);sourcesLoop??=Task.Run(RefreshSources);}
+    private async Task RefreshSources()
+    {
+        using var client=new CollaborationClient(store,tracks,roots,playlists);
+        while(!stop.IsCancellationRequested)
+        {
+            try{
+                var peers=(await store.ReadAsync(stop.Token)).Connections.Where(p=>p.Cached?.Rights.ListenTogether==true).ToArray();
+                await Parallel.ForEachAsync(peers,new ParallelOptions{MaxDegreeOfParallelism=3,CancellationToken=stop.Token},async(peer,ct)=>{
+                    using var timeout=CancellationTokenSource.CreateLinkedTokenSource(ct);timeout.CancelAfter(TimeSpan.FromSeconds(12));
+                    try{var root=await store.LocalSessionRootAsync(peer,timeout.Token);await client.UpdateConnectionPresenceAsync(peer,store.DesktopRoomRoot==root,timeout.Token);await client.RefreshSessionSourcesAsync(peer,timeout.Token);store.SessionSourceErrors.TryRemove(peer.Id,out _);}
+                    catch(Exception ex) when(ex is HttpRequestException or IOException or UnauthorizedAccessException or OperationCanceledException){store.SessionSourceErrors[peer.Id]="Zusätzliche Quellen nicht erreichbar: "+ex.Message;}
+                });
+            }catch(OperationCanceledException) when(stop.IsCancellationRequested){break;}catch(Exception){}
+            try{await Task.Delay(5000,stop.Token);}catch(OperationCanceledException){break;}
+        }
+    }
     private async Task Run()
     {
         using var client=new CollaborationClient(store,tracks,roots,playlists);
@@ -29,5 +45,5 @@ public sealed class CollabSyncWorker(Collaboration store,ITrackRepository tracks
             catch(Exception){try{await Task.Delay(10000,stop.Token);}catch(OperationCanceledException){break;}}
         }
     }
-    public async ValueTask DisposeAsync(){stop.Cancel();if(loop!=null)await loop;stop.Dispose();}
+    public async ValueTask DisposeAsync(){stop.Cancel();if(loop!=null)await loop;if(sourcesLoop!=null)await sourcesLoop;stop.Dispose();}
 }

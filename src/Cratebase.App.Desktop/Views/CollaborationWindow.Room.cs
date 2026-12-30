@@ -68,7 +68,7 @@ public sealed partial class CollaborationWindow
             roomPosition.Maximum=Math.Max(1,state.Track?.DurationMs??1);
             var expected=Math.Min(roomPosition.Maximum,Math.Max(0,state.PositionMs+(state.Playing?watch.Elapsed.TotalMilliseconds/2:0)));
             if(!roomPosition.IsPointerOver)roomPosition.Value=expected;
-            roomStatus.Text=$"{state.Track?.Artist} – {state.Track?.Title} · {TimeSpan.FromMilliseconds(expected):mm\\:ss} · {(state.Playing?"Spielt":"Pausiert")} · geändert von {state.ChangedBy} · {(roomFollowing?"Du folgst dem Raum":"Nur für dich pausiert")}";
+            roomStatus.Text=$"{state.Track?.Artist} – {state.Track?.Title} · {TimeSpan.FromMilliseconds(expected):mm\\:ss} · {(state.Playing?"Spielt":"Pausiert")} · letzte Steuerung: {state.ChangedBy} · {(roomFollowing?"Du folgst dem Raum":"Nur für dich pausiert")}";
             if(!roomFollowing)return;
             var entry=state.Index>=0&&state.Index<state.Queue.Length?state.Queue[state.Index].Id:(Guid?)null;
             if(entry==null||state.Track==null){StopRoomAudio();return;}
@@ -124,7 +124,7 @@ public sealed partial class CollaborationWindow
         var tags=state.PersonalTags.GetValueOrDefault(Collaboration.TrackIdentity(roomCatalog.HostId,track.Id))??new();var property=typeof(CollabPersonalTags).GetProperties().FirstOrDefault(p=>string.Equals(p.Name,flag,StringComparison.OrdinalIgnoreCase))??throw new ArgumentException("Unbekannter Tag.");
         var source=typeof(CollabTrack).GetProperty(property.Name)!;var value=!(property.GetValue(tags) as bool? ??(bool)source.GetValue(track)!);
         var values=System.Text.Json.JsonSerializer.SerializeToNode(tags)!.AsObject();var jsonName=property.GetCustomAttributes(typeof(System.Text.Json.Serialization.JsonPropertyNameAttribute),false).Cast<System.Text.Json.Serialization.JsonPropertyNameAttribute>().FirstOrDefault()?.Name??property.Name;values[jsonName]=value;tags=values.Deserialize<CollabPersonalTags>()!;
-        await client.PublishReviewAsync(roomPeer,track.Id,tags,Token);await client.SavePersonalAsync(roomCatalog.HostId,track,tags,Token);
+        await client.PublishReviewAsync(roomPeer,track.Id,tags,Token);await client.SavePersonalAsync(roomCatalog.HostId,track,tags,Token,roomPeer);
         await changed();status.Text="Eigene Markierung gespeichert und als Session-Review veröffentlicht.";
     }
 }

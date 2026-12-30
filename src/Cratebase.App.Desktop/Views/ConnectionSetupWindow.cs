@@ -1,0 +1,77 @@
+﻿using System.Text.Json;
+using Avalonia;
+using Avalonia.Controls;
+using Avalonia.Layout;
+using Avalonia.Media;
+using Avalonia.Input.Platform;
+using Cratebase.Server;
+namespace Cratebase.App.Desktop.Views;
+
+public sealed class ConnectionSetupWindow:Window
+{
+    private readonly LibraryServer server;
+    private readonly Action<ServerSettings> hostSaved;
+    private readonly CancellationTokenSource lifetime=new();
+    private readonly ComboBox role=new(){Name="PcSetupRole",ItemsSource=new[]{"Anderer PC ist erreichbar · diesen Host zum Verbinden nutzen","Diesen PC als erreichbaren Host einrichten"},SelectedIndex=0,HorizontalAlignment=HorizontalAlignment.Stretch};
+    private readonly TextBox name=new(){Name="PcSetupName",PlaceholderText="Dein Anzeigename, z. B. Baka oder MrsHetzer",MaxLength=64};
+    private readonly TextBox address=new(){Name="PcSetupAddress",PlaceholderText="http://mein-host:5874/web/"};
+    private readonly TextBox invitation=new(){Name="PcSetupInvitation",PlaceholderText="Freigabelink vom Host hier einfügen",AcceptsReturn=true,MinHeight=80,TextWrapping=TextWrapping.Wrap};
+    private readonly TextBlock help=new(){TextWrapping=TextWrapping.Wrap};
+    private readonly StackPanel sourceList=new(){Spacing=4};
+    private readonly Dictionary<string,CheckBox> selections=new();
+    private readonly TextBlock status=new(){Name="PcSetupStatus",TextWrapping=TextWrapping.Wrap};
+    private readonly TextBox output=new(){Name="PcSetupResultLink",IsReadOnly=true,AcceptsReturn=true,TextWrapping=TextWrapping.Wrap,MinHeight=65,IsVisible=false};
+    private readonly Button test=new(){Content="Verbindung testen",Name="PcSetupTest"};
+    private readonly Button finish=new(){Content="Verbinden und ausgewählte Quellen teilen",Name="PcSetupFinish"};
+    private readonly TextBlock indexStatus=new(){Name="PcSetupIndexStatus",TextWrapping=TextWrapping.Wrap};
+    private readonly Avalonia.Threading.DispatcherTimer indexTimer=new(){Interval=TimeSpan.FromSeconds(1)};
+    private bool busy,closed;
+    public ConnectionSetupWindow(LibraryServer server,string? publicAddress=null,Action<ServerSettings>? hostSaved=null,Func<Task>? changed=null)
+    {
+        this.server=server;this.hostSaved=hostSaved??(_=>{});Title="Cratebase · Zwei PCs verbinden";Width=800;Height=800;MinWidth=650;MinHeight=540;WindowStartupLocation=WindowStartupLocation.CenterOwner;
+        var form=new StackPanel{Spacing=10,Margin=new Thickness(20)};
+        form.Children.Add(new TextBlock{Text="PCs verbinden",FontSize=26,FontWeight=FontWeight.Bold});
+        form.Children.Add(new TextBlock{Text="1 · Verbindungsweg und eigener Anzeigename",FontSize=16,FontWeight=FontWeight.SemiBold});form.Children.Add(role);form.Children.Add(name);form.Children.Add(help);form.Children.Add(address);form.Children.Add(invitation);
+        form.Children.Add(new TextBlock{Text="2 · Meine Musik für die Verbindung freigeben",FontSize=16,FontWeight=FontWeight.SemiBold});
+        form.Children.Add(new TextBlock{Text="Nur angehakte Ordner und Collections werden freigegeben. Musikordner werden direkt gestreamt und mit ihrer Ordnerstruktur angezeigt; nicht automatisch komplett kopiert. Die Shared Collection wird über die bestehende Collection-Synchronisierung verbunden.",TextWrapping=TextWrapping.Wrap});
+        form.Children.Add(new ScrollViewer{Content=sourceList,MaxHeight=235,HorizontalScrollBarVisibility=Avalonia.Controls.Primitives.ScrollBarVisibility.Disabled});
+        var add=new Button{Content="Musikordner auswählen · sofort freigebbar …"};add.Click+=async(_,_)=>await Work(async()=>{
+            var picked=await StorageProvider.OpenFolderPickerAsync(new(){Title="Eigenen Musikordner zum Freigeben auswählen",AllowMultiple=false});if(picked.Count==0)return;status.Text="Musikordner wird hinzugefügt …";
+            await server.AddPcShareFolderAsync(picked[0].Path.LocalPath,ct:lifetime.Token);await LoadChoices();var key="folder:"+Path.TrimEndingDirectorySeparator(Path.GetFullPath(picked[0].Path.LocalPath)).ToUpperInvariant();if(selections.TryGetValue(key,out var box))box.IsChecked=true;status.Text="Ordner ausgewählt. Vorhandene Tracks sind sofort nutzbar; neue Dateien werden unabhängig von diesem Fenster im Hintergrund ergänzt.";
+        });form.Children.Add(add);
+        var pauseIndex=new Button{Content="Hintergrundindex pausieren",Name="PcSetupPauseIndex"};pauseIndex.Click+=(_,_)=>server.PausePcFolderIndexes();form.Children.Add(indexStatus);form.Children.Add(pauseIndex);
+        indexTimer.Tick+=(_,_)=>indexStatus.Text=string.Join("\n",server.PcFolderIndexes.Select(s=>$"{s.Path}: {s.Stage} · {s.Progress.FilesSeen:N0} geprüft · {s.Progress.FilesAdded:N0} neu · {s.Progress.FilesUnchanged:N0} unverändert"+(s.Error==null?"":" · "+s.Error)));
+        var actions=new WrapPanel();actions.Children.Add(test);actions.Children.Add(finish);form.Children.Add(new TextBlock{Text="3 · Prüfen und verbinden",FontSize=16,FontWeight=FontWeight.SemiBold});form.Children.Add(actions);form.Children.Add(status);form.Children.Add(output);
+        var copy=new Button{Content="Freigabelink kopieren",Name="PcSetupCopy",IsVisible=false};copy.Click+=async(_,_)=>{if(Clipboard!=null)await Clipboard.SetTextAsync(output.Text??"");};form.Children.Add(copy);Content=new ScrollViewer{Content=form};
+        address.Text=string.IsNullOrWhiteSpace(publicAddress)?"http://mein-host:5874/":publicAddress;
+        role.SelectionChanged+=(_,_)=>Mode();Mode();
+        test.Click+=async(_,_)=>await Work(async()=>{
+            if(role.SelectedIndex==1){LibraryServer.NormalizePcAddress(address.Text??"");status.Text="Adresse ist gültig. Zum Aktivieren „Host einrichten & Freigabelink erstellen“ wählen. Die Router-Portfreigabe bleibt beim Host; der andere PC benötigt keine.";return;}
+            status.Text="Host und Einladung werden geprüft …";var catalog=await server.TestPcInvitationAsync(invitation.Text??"",lifetime.Token);status.Text=$"Host erreichbar: {catalog.OwnerName??catalog.Name} · {catalog.Nodes.Length} Ordner/Playlists · "+(catalog.Rights.Stream?"Streamen erlaubt":"Kein Streaming-Recht");
+        });
+        finish.Click+=async(_,_)=>await Work(async()=>{
+            var chosen=selections.Where(p=>p.Value.IsChecked==true).Select(p=>p.Key).ToArray();status.Text=role.SelectedIndex==1?"Host und ausgewählte Freigaben werden eingerichtet …":"Verbinde Host, Rückkanal und ausgewählte Quellen …";
+            var result=role.SelectedIndex==1?await server.CreatePcHostAsync(address.Text??"",name.Text??"",chosen,lifetime.Token):await server.JoinPcHostAsync(invitation.Text??"",name.Text??"",chosen,lifetime.Token);
+            if(result.HostSettings!=null)this.hostSaved(result.HostSettings);status.Text=result.Message;output.Text=result.Invitation;output.IsVisible=copy.IsVisible=result.Invitation!=null;
+            if(changed!=null)await changed();
+        });
+        Opened+=async(_,_)=>{indexTimer.Start();await Work(async()=>{if(server.Collaboration is {} store){await store.InitializeIdentityAsync(lifetime.Token);name.Text=store.ParticipantName;}await LoadChoices();});};
+        Closed+=(_,_)=>{closed=true;indexTimer.Stop();lifetime.Cancel();};
+    }
+    public void SetInvitation(string link){invitation.Text=link;role.SelectedIndex=0;}
+    private void Mode()
+    {
+        var host=role.SelectedIndex==1;address.IsVisible=host;invitation.IsVisible=!host;test.Content=host?"Adresse prüfen":"Verbindung testen";finish.Content=host?"Host einrichten & Freigabelink erstellen":"Verbinden und ausgewählte Quellen teilen";
+        help.Text=host?"Diesen Weg auf dem PC mit erreichbarer Domain und freigegebenem Port wählen. Den erzeugten Freigabelink am anderen PC einfügen.":"Diesen Weg auf dem zweiten PC wählen. Ein Freigabelink aus dem Assistenten des Hosts enthält den Zugang. Die Serveradresse allein genügt dafür nicht. Dieser PC braucht keine eigene Portfreigabe.";
+    }
+    private async Task LoadChoices()
+    {
+        var before=selections.ToDictionary(p=>p.Key,p=>p.Value.IsChecked==true);selections.Clear();sourceList.Children.Clear();
+        foreach(var choice in await server.PcShareChoicesAsync(lifetime.Token)){var box=new CheckBox{Content=choice.Label,IsChecked=before.TryGetValue(choice.Key,out var value)?value:choice.Suggested};selections[choice.Key]=box;sourceList.Children.Add(box);}
+    }
+    private async Task Work(Func<Task> action)
+    {
+        if(busy||closed)return;busy=true;test.IsEnabled=finish.IsEnabled=role.IsEnabled=false;
+        try{await action();}catch(OperationCanceledException){}catch(Exception ex){if(!closed)status.Text=ex.Message;}finally{busy=false;if(!closed)test.IsEnabled=finish.IsEnabled=role.IsEnabled=true;}
+    }
+}

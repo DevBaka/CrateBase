@@ -92,6 +92,7 @@ internal static class RecorderChecks
         UpdatesUiChecks.Run(window,state);
         StreamDeckUiChecks.Run(window,player,tracks,playlists,new LibraryQuery(factory));
         MusicDiscoveryChecks.RunUi(server,state);
+        ConnectionSetupUiChecks.Run(window,player,server,state);
         TransitionFeedbackUiChecks.Run(window,planner,server,tracks,roots,directory,shared.RootId);
         MiniPlayerUiChecks.Run(window,player,state,tracks);
         vm.StartRecordingCommand.ExecuteAsync(Path.Combine(directory,"second.flac")).GetAwaiter().GetResult();

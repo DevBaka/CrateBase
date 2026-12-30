@@ -1,4 +1,4 @@
-using System.Security.Cryptography;
+﻿using System.Security.Cryptography;
 using Cratebase.Core.Models;
 using Cratebase.Import;
 namespace Cratebase.Server;
@@ -16,13 +16,13 @@ public sealed partial class Collaboration
         return safe[..Math.Min(safe.Length,100)];
     }
     public static string DefaultCollectionDirectory(string name)
-    {var music=Environment.GetFolderPath(Environment.SpecialFolder.MyMusic);if(string.IsNullOrWhiteSpace(music))music=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),"Music");return Path.Combine(music,"CollabCollections",SafeName(name));}
+    {var music=Environment.GetFolderPath(Environment.SpecialFolder.MyMusic);if(string.IsNullOrWhiteSpace(music))music=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),"Music");return Path.Combine(music,"Cratebase Collection");}
     public async Task<CollabCollection> EnableSharedAsync(long root,string? directory=null,Guid? sharedId=null,string? name=null,CancellationToken ct=default)
     {
         var node=(await playlists.GetAllNodesAsync(ct)).FirstOrDefault(n=>n.Id==root)??throw new KeyNotFoundException("Collection fehlt.");
         if(node.NodeType!=PlaylistNodeType.Folder)throw new ArgumentException("Eine gemeinsame Collection muss eine Gruppe sein.");
         var state=await ReadAsync(ct);var previous=state.Collections.FirstOrDefault(c=>c.RootId==root);
-        var collection=new CollabCollection(sharedId??previous?.Id??Guid.NewGuid(),name??previous?.Name??node.Name,root,Path.GetFullPath(directory??previous?.Directory??DefaultCollectionDirectory(node.Name)),true);
+        var collection=new CollabCollection(sharedId??previous?.Id??Guid.NewGuid(),name??previous?.Name??node.Name,root,Path.GetFullPath(directory??state.CollectionStorageDirectory??previous?.Directory??DefaultCollectionDirectory(node.Name)),true);
         Directory.CreateDirectory(collection.Directory!);
         await ChangeAsync(s=>
         {
@@ -60,8 +60,7 @@ public sealed partial class Collaboration
                 if(knownRoot!=null&&Path.GetFullPath(knownRoot.Path).Equals(Path.GetFullPath(directory),StringComparison.OrdinalIgnoreCase)&&File.Exists(LibraryServer.ContainedPath(knownRoot.Path,existing.RelativePath)))
                 {await tracks.SetContentHashAsync([source.Id,known],hash,ct);await playlists.AddTracksAsync(await SharedInboxAsync(collection.RootId,ct),[known],ct);return existing;}
             }
-            var genre=ClubGenreLayout.Suggest(source.SubGenre??source.GenreRaw,original).Folder;
-            var targetFolder=LibraryServer.ContainedPath(directory,genre.Replace('/',Path.DirectorySeparatorChar));Directory.CreateDirectory(targetFolder);
+            var targetFolder=directory;Directory.CreateDirectory(targetFolder);
             var extension=Path.GetExtension(original).ToLowerInvariant();var filename=SafeName(source.DisplayArtist+" - "+source.DisplayTitle)+" ["+hash[..12]+"]"+extension;
             var destination=LibraryServer.ContainedPath(targetFolder,filename);
             if(File.Exists(destination)&&!string.Equals(destination,original,StringComparison.OrdinalIgnoreCase))

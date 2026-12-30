@@ -1,4 +1,4 @@
-using Avalonia;
+﻿using Avalonia;
 using System;
 using System.Runtime.InteropServices;
 
@@ -12,8 +12,10 @@ sealed class Program
     [STAThread]
     public static void Main(string[] args)
     {
+        if(args.Length==4&&args[0]=="--apply-desktop-update"){Environment.ExitCode=Services.UpdateInstallCommand.RunAsync(args[1],args[2],args[3]).GetAwaiter().GetResult();return;}
         if(args.Length==2&&args[0]=="--refresh-traktor-collections"){Services.TraktorTaggedSync.RefreshAsync(args[1]).GetAwaiter().GetResult();return;}
         if(args.Length==3&&args[0]=="--index-folder"){Environment.ExitCode=Services.MusicIndexCheck.RunAsync(args[1],args[2]).GetAwaiter().GetResult();return;}
+        if(args.Length==3&&args[0]=="--move-collection-storage"){Environment.ExitCode=Services.StorageMoveCommand.RunAsync(args[1],args[2]).GetAwaiter().GetResult();return;}
         if(args.Length==2&&args[0]=="--server-startup-check")
         {Environment.ExitCode=Services.ServerStartupCheck.RunAsync(args[1]).GetAwaiter().GetResult();return;}
         if(Services.CollabLinkActivation.Forward(args))return;

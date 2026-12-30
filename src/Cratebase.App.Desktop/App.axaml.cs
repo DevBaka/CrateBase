@@ -71,6 +71,9 @@ public partial class App : Application
             var mainWindow = new WorkspaceWindow(trackRepository, libraryRootRepository, playlistRepository, libraryQuery,
                 targetActions, sync, workspaceState, favoriteProfileStore, quickAccessStore, libraryScanner, tagReader, player, recorder, (FfmpegAudioRecorder)audioRecorder,new ClubMediaExporter(libraryRootRepository,libraryQuery,sync),server,cuePointRepository);
             desktop.MainWindow = mainWindow;
+            var updateArgs=desktop.Args??[];
+            var updateResult=Array.IndexOf(updateArgs,"--update-result");
+            if(updateResult>=0&&updateResult+1<updateArgs.Length)mainWindow.Opened+=(_,_)=>Avalonia.Threading.Dispatcher.UIThread.Post(async()=>await mainWindow.ShowUpdateResultAsync(updateArgs[updateResult+1]));
             Services.CollabLinkActivation.Register();
             _collabLinks=new(link=>Avalonia.Threading.Dispatcher.UIThread.Post(async()=>await mainWindow.OpenCollabInvitationAsync(link)));
             if(Services.CollabLinkActivation.Invitation(desktop.Args??[]) is {} incoming)mainWindow.Opened+=(_,_)=>Avalonia.Threading.Dispatcher.UIThread.Post(async()=>await mainWindow.OpenCollabInvitationAsync(incoming));

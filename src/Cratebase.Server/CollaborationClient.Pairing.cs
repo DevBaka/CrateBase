@@ -24,6 +24,7 @@ public sealed partial class CollaborationClient
         }
         finally{stop.Cancel();try{await Task.WhenAll(tasks);}catch(Exception){}}
         if(addresses.Length==1&&last is UnauthorizedAccessException)throw last;
+        if(addresses.All(a=>a.StartsWith("http",StringComparison.OrdinalIgnoreCase)))throw new HttpRequestException("Host oder freigebender PC ist nicht erreichbar. Beide Apps geöffnet lassen, den vollständigen Freigabelink und die erreichbare Hostadresse prüfen. Beim Host-Rückkanal benötigt der zweite PC keine eigene Portfreigabe.",last);
         throw new HttpRequestException("Freund nicht erreichbar. Beide PCs müssen Cratebase geöffnet haben. Internetverbindung und Firewall prüfen oder einen neuen Link erstellen. Bei restriktiven Netzen ist gegebenenfalls ein TURN-Relay nötig; LAN/VPN bleibt als Alternative möglich.",last);
     }
 }

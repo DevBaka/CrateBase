@@ -74,7 +74,7 @@ internal static class CollabWebChecks
             var presenceMap=(System.Collections.IDictionary)typeof(Collaboration).GetField("listeners",System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic)!.GetValue(collab)!;
             foreach(System.Collections.DictionaryEntry entry in presenceMap){if((Guid)entry.Key.GetType().GetField("Item3")!.GetValue(entry.Key)! == transientListener)presenceMap[entry.Key]=((CollabPresence)entry.Value!) with{LastSeenUtc=DateTime.UtcNow.AddMinutes(-2)};}
             var activeListeners=await second.GetFromJsonAsync<CollabPresence[]>("/web/api/presence");
-            Check(activeListeners!.Any(p=>p.Client==transientListener&&p.Listening&&!p.Public&&p.Name=="Privater Hörer"&&p.Title==null),"An active background radio listener remains counted after a stale heartbeat without exposing a private name or track");
+            Check(activeListeners!.Any(p=>p.Client==transientListener&&!p.Listening&&p.Status=="unconfirmed"&&!p.Public&&p.Name=="Privater Hörer"&&p.Title==null),"A background radio connection with a stale heartbeat remains visible as unconfirmed, without inventing listening status or exposing private metadata");
             await Task.Delay(500);state.FailingReads=2;await Task.Delay(2500);
             Check(state.FailedReads==2&&!copy.IsCompleted,"Two transient metadata read failures do not close the active radio HTTP response");
             var still=await first.GetFromJsonAsync<CollabRoomState>("/web/api/room");Check(still!.Playing&&still.Track?.Id==id,"Radio retains the audible track and room clock through temporary read failures");

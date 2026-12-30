@@ -117,7 +117,42 @@ Der Workflow muss zuerst mit den Änderungen nach GitHub gepusht werden; GitHub
 Actions und Schreibrechte des Workflow-Tokens für Releases müssen erlaubt sein.
 Der Workflow wurde lokal vorbereitet und seine Build-/Testschritte lokal geprüft;
 der erste tatsächliche GitHub-Lauf steht noch aus. Bestehende Clients brauchen
-einmal ein Paket mit dem neuen Kanalwähler. Der Installationsschritt bleibt manuell.
+einmal ein Paket mit dem neuen Kanalwähler.
+
+### Aktualisieren und automatisch neu starten
+
+Im Updatefenster **Nach Updates suchen** und dann **Aktualisieren & neu starten**
+wählen. Der Download wird anhand der GitHub-Prüfsumme, Paketversion und beim
+Main-Kanal zusätzlich anhand des Commits geprüft. Anschließend werden alle
+Desktop-Dateien anhand des Paketmanifests geprüft und die neue App samt Webserver
+in einem separaten Programmordner getestet. Erst danach beendet Cratebase sich
+normal, speichert den Wiedergabestand und die Einstellungen und startet die neue
+Version am bisherigen Programmpfad. Verknüpfungen bleiben gültig. Wiedergabe und
+Shared Listening werden während des Neustarts unterbrochen; Browser verbinden
+sich anschließend wieder mit dem Server.
+
+Laufende Aufnahmen und andere aktive Aufträge müssen zuerst beendet werden.
+Der Updater erzwingt kein Beenden. Bei fehlenden Schreibrechten, gesperrten Dateien
+oder einem fehlgeschlagenen Test bleibt die bisherige Installation erhalten.
+Schlägt der Austausch oder der unmittelbare Neustart fehl, stellt der Updatehelfer
+die vorherige Version wieder her und startet sie mit einer Fehlermeldung. Die alte
+Programmversion bleibt als `.cratebase-backup-…` neben dem Programmordner liegen;
+das ist eine Programmsicherung, keine Datenbank-Sicherung und kein automatisches
+Rückgängigmachen späterer Datenbankänderungen.
+
+Collection-Dateien und App-Daten außerhalb des Programmordners werden nicht
+verschoben oder gelöscht. Zusätzliche portable Dateien werden übernommen,
+einschließlich Einstellungen, die erst beim Schließen geschrieben werden.
+Verknüpfte Programmordner/-dateien (Junctions/Symlinks) werden vorsichtshalber
+abgelehnt. Updateberichte liegen unter `%LOCALAPPDATA%\Cratebase\updates\install-…`.
+Es wird kein Systemdienst und kein Administratorrecht für beschreibbare
+Benutzerinstallationen benötigt. Automatisches Installieren betrifft Windows;
+Android und die optionale Home-Assistant-Serverinstallation bleiben separat.
+
+Ältere App-Versionen, die bisher nur den Paketordner öffnen, benötigen einmalig
+eine Installation dieses neuen Updaters. Ein nur lokal gebautes Paket wird nicht
+automatisch auf GitHub veröffentlicht: dafür müssen die Änderungen nach `main`
+gepusht oder als Release-Paket veröffentlicht werden.
 
 ### Eine erreichbare Domain als zentraler Vermittler
 

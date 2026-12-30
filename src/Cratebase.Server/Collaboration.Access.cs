@@ -1,4 +1,4 @@
-using System.Collections.Concurrent;
+﻿using System.Collections.Concurrent;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -29,13 +29,14 @@ public sealed partial class Collaboration
         if(expires<=DateTime.UtcNow||expires>DateTime.UtcNow.AddYears(1))throw new ArgumentException("Ungültige Gültigkeit.");
         if(rights.ListenTogether&&!rights.Stream)throw new ArgumentException("Gemeinsam hören benötigt Streaming.");
         if(source.Kind==LibraryTargetKind.Directory)
-        {if(source.Path==null||!Path.IsPathFullyQualified(source.Path)||!Directory.Exists(source.Path))throw new DirectoryNotFoundException("Musikordner nicht erreichbar.");source=source with{Path=Path.GetFullPath(source.Path)};}
+        {if(source.Path==null||!Path.IsPathFullyQualified(source.Path)||LibraryServer.IsVolumeRoot(source.Path)||!Directory.Exists(source.Path))throw new DirectoryNotFoundException("Musikordner nicht erreichbar.");source=source with{Path=Path.GetFullPath(source.Path)};}
         var id=SourceId(source.Kind==LibraryTargetKind.Directory?"folder:"+source.Path!.TrimEnd('\\','/').ToUpperInvariant():source.Kind==LibraryTargetKind.PersonalCollection?"personal":"traktor");
         var key=Convert.ToHexString(RandomNumberGenerator.GetBytes(32));await ChangeAsync(s=>s.Grants.Add(new(Guid.NewGuid(),label,id,Hash(key),rights,expires,Convert.ToBase64String(CollabEncryption.Key(key)),source)),ct);return key;
     }
     private async Task<PlaylistNode[]> AccessScopeAsync(CollabGrant grant,CancellationToken ct)
     {
         if(grant.Source is not {} source)return await Scope(grant.RootId,ct);
+        if(source.Kind==LibraryTargetKind.Directory&&source.Path is {} sourcePath&&LibraryServer.IsVolumeRoot(sourcePath))throw new UnauthorizedAccessException("Laufwerkswurzeln werden nicht freigegeben. Einen Musikunterordner auswählen.");
         if(accessScopes.TryGetValue(grant.Id,out var cached)&&cached.Expires>DateTime.UtcNow)return cached.Nodes;
         virtualSources[grant.RootId]=source;
         var result=new List<PlaylistNode>{new(){Id=grant.RootId,Name=source.Name,NodeType=PlaylistNodeType.Folder}};

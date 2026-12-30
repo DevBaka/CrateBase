@@ -15,6 +15,11 @@ public static class CollabPairing
         text=text.Trim();if(text.Length is <1 or >32768)throw new ArgumentException("Einladungscode fehlt oder ist zu lang.");
         try
         {
+            if(Uri.TryCreate(text,UriKind.Absolute,out var web)&&web.Scheme is "http" or "https")
+            {
+                var join=web.Fragment.TrimStart('#').Split('&').Select(p=>p.Split('=',2)).FirstOrDefault(p=>p.Length==2&&p[0]=="join");
+                if(join==null)throw new FormatException();text=Uri.UnescapeDataString(join[1]);
+            }
             if(text.StartsWith(Prefix,StringComparison.OrdinalIgnoreCase))
             {var encoded=text[Prefix.Length..].Replace('-','+').Replace('_','/');text=Encoding.UTF8.GetString(Convert.FromBase64String(encoded.PadRight((encoded.Length+3)/4*4,'=')));}
             var result=JsonSerializer.Deserialize<CollabInvitation>(text)??throw new FormatException();

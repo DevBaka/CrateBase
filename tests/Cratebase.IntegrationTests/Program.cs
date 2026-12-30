@@ -8,6 +8,8 @@ using Cratebase.Data.Repositories;
 using Cratebase.Import;
 using Cratebase.Scanning;
 using Cratebase.Tagging;
+if(args.Length==5&&args[0]=="--automatic-update-child"){await AutomaticUpdateChecks.ChildAsync(args[1],args[2],args[3],args[4]);return;}
+if(args.Contains("--automatic-update-checks")){await AutomaticUpdateChecks.RunAsync();return;}
 if(args.Contains("--music-discovery-live-checks")){await MusicDiscoveryChecks.LiveAsync();return;}
 if(args.Contains("--music-discovery-checks")){MusicDiscoveryChecks.Run();await CollabWebChecks.RunAsync(discovery:true);return;}
 if(args.Contains("--streamdeck-checks")){await StreamDeckChecks.RunAsync();return;}
@@ -160,6 +162,7 @@ if(args.Length==3&&args[0]=="--real-stream-check")
 if(args.Length==2&&args[0]=="--audit-library") {LibraryAudit.Run(args[1]);return;}
 if(args.Length==3&&args[0] is "--preview-club-media" or "--export-club-media") {await ClubExportCli.RunAsync(args[1],args[2],args[0]=="--export-club-media");return;}
 
+if(args.Contains("--pc-connection-checks")){await SessionSourcesChecks.RunPcSetupAsync();return;}
 if(args.Contains("--session-sources-checks")){await SessionSourcesChecks.RunAsync();return;}
 if(args.Contains("--personal-collection-checks")){await PersonalCollectionChecks.RunAsync();return;}
 if(args.Contains("--room-audio-start-checks")){await RoomAudioStartChecks.RunAsync();return;}

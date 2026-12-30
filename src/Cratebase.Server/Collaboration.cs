@@ -1,4 +1,4 @@
-using System.Security.Cryptography;
+﻿using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using Cratebase.Core.Abstractions;
@@ -16,7 +16,7 @@ public sealed partial class Collaboration(IWorkspaceStateStore state,ITrackRepos
     public async Task<CollabState> ReadAsync(CancellationToken ct=default)=>JsonSerializer.Deserialize<CollabState>(await state.ReadAsync(StateKey,ct)??"{}")??new();
     public async Task ChangeAsync(Action<CollabState> edit,CancellationToken ct=default)
     {
-        await gate.WaitAsync(ct);try {var current=await ReadAsync(ct);edit(current);if(current.Audit.Count>1000)current.Audit.RemoveRange(0,current.Audit.Count-1000);await state.WriteAsync(StateKey,JsonSerializer.Serialize(current),ct);}finally{gate.Release();}
+        await gate.WaitAsync(ct);try {var current=await ReadAsync(ct);edit(current);if(current.Audit.Count>1000)current.Audit.RemoveRange(0,current.Audit.Count-1000);await state.WriteAsync(StateKey,JsonSerializer.Serialize(current),ct);ReverseRegistryChanged?.Invoke(current);}finally{gate.Release();}
     }
     public async Task<CollabCollection> CreateAsync(string name,CancellationToken ct=default)
     {
@@ -99,6 +99,7 @@ public sealed partial class Collaboration(IWorkspaceStateStore state,ITrackRepos
         if(route.StartsWith("/api/collab/v1/session-source/",StringComparison.Ordinal)){var tail=route["/api/collab/v1/session-source/".Length..];var split=tail.IndexOf('/');if(split<=0||!Guid.TryParse(tail[..split],out var sourceId))throw new ArgumentException("Session-Quelle fehlt.");await HandleSessionProxyAsync(context,grant,sourceId,tail[(split+1)..],settings,changed);return;}
         if(route=="/api/collab/v1/pair"){await HandlePairAsync(context,grant);return;}
         if(route=="/api/collab/v1/session-sources"){await HandleSessionSourcesAsync(context,grant);return;}
+        if(route=="/api/collab/v1/reverse-share"){await HandleReverseShareAsync(context,grant);return;}
         if(route=="/api/collab/v1/session-add"){await HandleSessionQueueAsync(context,grant,cache,settings);return;}
         if(route=="/api/collab/v1/track-tools"){await HandleTrackToolsAsync(context,grant,scope,settings,changed);return;}
         if(route is "/api/collab/v1/collection-export" or "/api/collab/v1/collection-export/file"){await HandleArchiveAsync(context,grant);return;}
@@ -131,10 +132,12 @@ public sealed partial class Collaboration(IWorkspaceStateStore state,ITrackRepos
         if(route=="/api/collab/v1/catalog"&&HttpMethods.IsGet(context.Request.Method))
         {
             var before=await revision(ct);scope=await AccessScopeAsync(grant,ct);
-            if(before!=await revision(ct)){context.Response.StatusCode=409;return;}
+            var after=await revision(ct);
+            if(before!=after&&grant.Source?.Kind!=LibraryTargetKind.Directory){context.Response.StatusCode=409;return;}
+            if(grant.Source?.Kind==LibraryTargetKind.Directory)before=after;
             var root=scope.First(n=>n.Id==grant.RootId);
             var dynamicRoot=grant.Source!=null||grant.RootId==0||grant.RootId==await playlists.EnsureClubRootAsync(ct);
-            await context.Response.WriteAsJsonAsync(new CollabCatalog(current.HostId,root.Name,before,grant.RootId,grant.Rights,scope.Select(n=>new CollabNode(n.Id,n.Id==grant.RootId?null:n.ParentId,n.Name,n.NodeType==PlaylistNodeType.Folder)).ToArray(),dynamicRoot,1,grant.Id,grant.Source?.Kind==LibraryTargetKind.Directory?"folder":"collection"),ct);return;
+            await context.Response.WriteAsJsonAsync(new CollabCatalog(current.HostId,root.Name,before,grant.RootId,grant.Rights,scope.Select(n=>new CollabNode(n.Id,n.Id==grant.RootId?null:n.ParentId,n.Name,n.NodeType==PlaylistNodeType.Folder)).ToArray(),dynamicRoot,1,grant.Id,grant.Source?.Kind==LibraryTargetKind.Directory?"folder":"collection",ParticipantName,grant.Source?.Kind==LibraryTargetKind.Directory?grant.Source.Path:null),ct);return;
         }
         if(route=="/api/collab/v1/snapshot"&&HttpMethods.IsGet(context.Request.Method))
         {
@@ -148,7 +151,7 @@ public sealed partial class Collaboration(IWorkspaceStateStore state,ITrackRepos
                 {
                     var catalogNodes=(grant.Source!=null?scope:nodes).Select(n=>new CollabNode(n.Id,n.Id==grant.RootId?null:grant.RootId==0?n.ParentId??0:n.ParentId,n.Name,n.NodeType==PlaylistNodeType.Folder)).ToArray();
                     if(grant.RootId==0)catalogNodes=[new(0,null,"Gesamte Collection",true),..catalogNodes];
-                    var catalog=new CollabCatalog(current.HostId,source.Name,batch.Revision.ToString(System.Globalization.CultureInfo.InvariantCulture),grant.RootId,grant.Rights,catalogNodes,dynamicRoot,1,grant.Id,source.Kind==LibraryTargetKind.Directory?"folder":"collection");
+                    var catalog=new CollabCatalog(current.HostId,source.Name,batch.Revision.ToString(System.Globalization.CultureInfo.InvariantCulture),grant.RootId,grant.Rights,catalogNodes,dynamicRoot,1,grant.Id,source.Kind==LibraryTargetKind.Directory?"folder":"collection",ParticipantName,source.Kind==LibraryTargetKind.Directory?source.Path:null);
                     await CollabSnapshotProtocol.WriteAsync(context.Response.Body,new("catalog",Catalog:catalog),ct);
                 }
                 if(batch.Tracks is {} tracksBatch)

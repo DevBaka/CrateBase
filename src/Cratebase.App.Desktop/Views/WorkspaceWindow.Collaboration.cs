@@ -9,8 +9,9 @@ public sealed partial class WorkspaceWindow
     {
         await Safe(async()=>
         {
-            Cratebase.Server.CollabPairing.Decode(link);while(_restoring&&!_closing)await Task.Delay(50);if(_closing)return;
+            var invitation=Cratebase.Server.CollabPairing.Decode(link);while(_restoring&&!_closing)await Task.Delay(50);if(_closing)return;
             if(WindowState==WindowState.Minimized)WindowState=WindowState.Normal;Activate();
+            if(invitation.PcSetup){await OpenConnectionSetupAsync(link);return;}
             if(_collaborationDialog!=null){_collaborationDialog.SetInvitation(link);_collaborationDialog.Activate();return;}
             await CollaborationDialogAsync(link);
         });
@@ -24,7 +25,7 @@ public sealed partial class WorkspaceWindow
             async()=>{await ReloadBrowsers();await RefreshLists();},
             ()=>_player.PauseCommand.Execute(null),()=>_server.IsRunning,
             settings=>_server.ConfigureRelayAsync(settings),()=>_server.RelayStatus,
-            token=>_server.PrepareSharingAsync(token),()=>_server.StopSharingAsync(),()=>_serverSettings.WebPublicAddress,()=>_serverSettings.WebAllowHttp);
+            token=>_server.PrepareSharingAsync(token),()=>_server.StopSharingAsync(),()=>_serverSettings.WebPublicAddress,()=>_serverSettings.WebAllowHttp,OpenConnectionSetupAsync,(peer,ct)=>Uri.TryCreate(peer.Address,UriKind.Absolute,out var route)&&route.Scheme is "http" or "https"&&route.AbsolutePath=="/"?_server.UseReachableHostAsync(peer,ct):_server.PrepareSharingAsync(ct));
         _collaborationDialog=window;if(invitation!=null)window.SetInvitation(invitation);
         var closed=new TaskCompletionSource();window.Closed+=(_,_)=>closed.TrySetResult();try{window.Show(this);await closed.Task;}finally{_collaborationDialog=null;}
     }

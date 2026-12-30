@@ -5,6 +5,7 @@ using System.Text.Json;
 using System.Threading.Channels;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Http.Features;
 namespace Cratebase.Server;
 
 public sealed record CollabRelayRequest(Guid Id,string Method,string Path,string Query,Dictionary<string,string> Headers,byte[] Body);
@@ -36,6 +37,11 @@ public sealed class CollabRelayHub(IReadOnlyDictionary<Guid,string> deviceKeys)
     }
     public void Map(WebApplication app)
     {
+        app.MapPost("/relay/v1/{device:guid}/ready",(Guid device,HttpContext context)=>
+        {
+            if(!Authenticate(device,context))return Results.Unauthorized();
+            devices.GetOrAdd(device,_=>new()).LastSeen=DateTime.UtcNow;return Results.NoContent();
+        });
         app.MapPost("/relay/v1/{device:guid}/poll",async(Guid device,HttpContext context)=>
         {
             if(!Authenticate(device,context)){context.Response.StatusCode=401;return;}
@@ -56,6 +62,10 @@ public sealed class CollabRelayHub(IReadOnlyDictionary<Guid,string> deviceKeys)
         app.MapPost("/relay/v1/{device:guid}/reply/{id:guid}",async(Guid device,Guid id,HttpContext context)=>
         {
             if(!Authenticate(device,context)){context.Response.StatusCode=401;return;}
+            // The desktop API's normal 64 KiB JSON limit must not truncate an
+            // authenticated audio reply uploaded through the outbound tunnel.
+            var bodyLimit=context.Features.Get<IHttpMaxRequestBodySizeFeature>();
+            if(bodyLimit is {IsReadOnly:false})bodyLimit.MaxRequestBodySize=20L*1024*1024*1024;
             if(!pending.TryGetValue(id,out var work)||work.Device!=device||Interlocked.Exchange(ref work.Replied,1)!=0){context.Response.StatusCode=410;return;}
             using var cancel=CancellationTokenSource.CreateLinkedTokenSource(context.RequestAborted,work.Context.RequestAborted);
             try

@@ -1,4 +1,4 @@
-using System.Collections.ObjectModel;
+﻿using System.Collections.ObjectModel;
 using System.Text.Json;
 using Avalonia;
 using Avalonia.Controls;
@@ -183,9 +183,11 @@ public sealed partial class WorkspaceWindow : Window
         tools.Children.Add(Button("MIDI",MidiDialog));
         tools.Children.Add(Button("Stems",StemDialogAsync));
         tools.Children.Add(Button("Handy-Server",ServerDialogAsync));
+        tools.Children.Add(Button("Dateispeicher",StorageSettingsAsync));
         tools.Children.Add(Button("Visualizer & Stream",async()=>{if(_server==null)throw new InvalidOperationException("Visualizer-Server nicht verfügbar.");if(!_server.IsRunning){var local=System.Text.Json.JsonSerializer.Deserialize<Cratebase.Server.ServerSettings>(System.Text.Json.JsonSerializer.Serialize(_serverSettings))!;local.AllowLan=false;local.WebEnabled=false;await _server.StartAsync(local);}if(_visualizerWindow!=null){_visualizerWindow.Activate();return;}_visualizerWindow=new VisualizerWindow(_server);_visualizerWindow.Closed+=(_,_)=>_visualizerWindow=null;_visualizerWindow.Show(this);}));
         tools.Children.Add(Button("Mini-Player / WoW",ShowMiniPlayerAsync));
         tools.Children.Add(Button("Collections & Collab",CollaborationDialogAsync));
+        tools.Children.Add(Button("PCs verbinden",OpenConnectionSetupAsync));
         tools.Children.Add(Button("KI-Vorsortierung",LibraryPresortAsync));tools.Children.Add(Button("Auto-Shuffle",AutoShuffleDialogAsync));tools.Children.Add(Button("Hörhistorie",ListeningHistoryDialogAsync));
         tools.Children.Add(_keyboardButton);tools.Children.Add(_globalKeysToggle);
         tools.Children.Add(_mediaKeysMode);
@@ -553,7 +555,8 @@ public sealed partial class WorkspaceWindow : Window
         }
         _folderEntries.Clear();
         var paths=(await _quickStore.LoadAsync()).Select(f=>f.Path).Concat((await _roots.GetAllAsync()).Select(r=>r.Path)).Concat(DriveInfo.GetDrives().Where(d=>d.IsReady).Select(d=>d.RootDirectory.FullName)).Distinct(StringComparer.OrdinalIgnoreCase);
-        foreach(var path in paths) _folderEntries.Add(Folder(path));
+        var moved=_server?.Collaboration is {} collab?(await collab.ReadAsync()).ManagedStorageDirectories:Array.Empty<string>();
+        foreach(var path in paths.Where(p=>Directory.Exists(p)||!moved.Any(old=>p.Equals(old,StringComparison.OrdinalIgnoreCase)||p.StartsWith(old.TrimEnd('\\','/')+Path.DirectorySeparatorChar,StringComparison.OrdinalIgnoreCase)))) _folderEntries.Add(Folder(path));
         foreach(var profile in _favorites.Profiles)
             foreach(var slot in profile.Targets.Keys.ToArray())
                 if(profile.Targets[slot] is { Kind:LibraryTargetKind.Playlist,PlaylistId:{ } id } target && map.TryGetValue(id,out var node)) profile.Targets[slot]=target with { Name=node.Target.Name };

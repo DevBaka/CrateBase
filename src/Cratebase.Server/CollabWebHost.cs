@@ -129,7 +129,7 @@ internal sealed partial class CollabWebHost(Collaboration collaboration,StreamCa
             var input=await context.Request.ReadFromJsonAsync<WebRoomShuffle>(ct)??throw new ArgumentException("Quelle fehlt.");if(input.FromSource<0||input.FromSource>=session.Keys.Length||input.RoomSource<0||input.RoomSource>=session.Keys.Length)throw new UnauthorizedAccessException();
             var shared=await collaboration.ReadAsync(ct);CollabGrant ResolveGrant(int selected)=>shared.Grants.FirstOrDefault(g=>g.ExpiresUtc>DateTime.UtcNow&&g.KeyHash==Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(session.Keys[selected]))))??throw new UnauthorizedAccessException();
             var prepared=await collaboration.PrepareWebShuffleAsync(ResolveGrant(input.FromSource),ResolveGrant(input.RoomSource),input.Node,input.Search,input.Options,input.Preferences??new(),ct);
-            context.Items["room-source"]=prepared.Source;var command=new CollabRoomCommand("play",input.Revision,input.Operation,prepared.TrackId,PlaybackMode:"shuffle",ShufflePreferences:input.Preferences??new());using var body=new MemoryStream(System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(command));context.Request.Body=body;context.Request.ContentLength=body.Length;context.Request.Headers.Authorization="Bearer "+session.Keys[input.RoomSource];context.Items["collab-sealed"]=true;context.Request.Path="/api/collab/v1/room";await collaboration.HandleAsync(context,cache,settings,revision,changed);changed();return;
+            context.Items["room-source"]=prepared.Source;var command=new CollabRoomCommand("play",input.Revision,input.Operation,prepared.TrackId,PlaybackMode:"shuffle",ShufflePreferences:input.Preferences??new(),ClientId:input.ClientId,ActorName:input.ActorName);using var body=new MemoryStream(System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(command));context.Request.Body=body;context.Request.ContentLength=body.Length;context.Request.Headers.Authorization="Bearer "+session.Keys[input.RoomSource];context.Items["collab-sealed"]=true;context.Request.Path="/api/collab/v1/room";await collaboration.HandleAsync(context,cache,settings,revision,changed);changed();return;
         }
         if(endpoint=="room-add"&&post)
         {
@@ -140,13 +140,13 @@ internal sealed partial class CollabWebHost(Collaboration collaboration,StreamCa
             if(session.ExtraSources?.TryGetValue(request.FromSource,out var binding)==true)
             {
                 if(Grant(request.RoomSource).RootId!=binding.RoomRoot)throw new UnauthorizedAccessException("Quelle gehört zu einer anderen Session.");
-                var input=new SessionQueueRequest(binding.SourceId,request.TrackId,request.Action,request.Revision,request.Operation,request.Node,request.Search,request.Options);
+                var input=new SessionQueueRequest(binding.SourceId,request.TrackId,request.Action,request.Revision,request.Operation,request.Node,request.Search,request.Options,ClientId:request.ClientId,ActorName:request.ActorName);
                 context.Request.Body=new MemoryStream(System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(input));context.Request.ContentLength=context.Request.Body.Length;context.Request.Headers.Authorization="Bearer "+session.Keys[request.RoomSource];context.Items["collab-sealed"]=true;context.Request.Path="/api/collab/v1/session-add";await collaboration.HandleAsync(context,cache,settings,revision,changed);return;
             }
             if(request.FromSource>=session.Keys.Length)throw new UnauthorizedAccessException();
             var id=await collaboration.PrepareWebRoomTrackAsync(Grant(request.FromSource),Grant(request.RoomSource),request.TrackId,ct);
             if(request.Action=="play")context.Items["room-source"]=await collaboration.WebRoomSourceAsync(Grant(request.FromSource),request.Node,request.Search,request.TrackId,request.Options,ct);
-            var command=new CollabRoomCommand(request.Action,request.Revision,request.Operation,id);
+            var command=new CollabRoomCommand(request.Action,request.Revision,request.Operation,id,ClientId:request.ClientId,ActorName:request.ActorName);
             using var commandBody=new MemoryStream(System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(command));context.Request.Body=commandBody;context.Request.ContentLength=commandBody.Length;
             context.Request.Headers.Authorization="Bearer "+session.Keys[request.RoomSource];context.Items["collab-sealed"]=true;context.Request.Path="/api/collab/v1/room";
             await collaboration.HandleAsync(context,cache,settings,revision,changed);changed();return;
@@ -167,7 +167,7 @@ internal sealed partial class CollabWebHost(Collaboration collaboration,StreamCa
     private static Task Error(HttpContext context,int code,string message){context.Response.StatusCode=code;return context.Response.WriteAsJsonAsync(new{error=message},context.RequestAborted);}
     public void Clear()=>sessions.Clear();
     private sealed record WebLogin(string Invitation);
-    private sealed record WebRoomShuffle(int FromSource,int RoomSource,long Revision,Guid Operation,long? Node=null,string? Search=null,string? Options=null,ShufflePreferences? Preferences=null);
-    private sealed record WebRoomAdd(int FromSource,int RoomSource,long TrackId,string Action,long Revision,Guid Operation,long? Node=null,string? Search=null,string? Options=null);
+    private sealed record WebRoomShuffle(int FromSource,int RoomSource,long Revision,Guid Operation,long? Node=null,string? Search=null,string? Options=null,ShufflePreferences? Preferences=null,Guid? ClientId=null,string? ActorName=null);
+    private sealed record WebRoomAdd(int FromSource,int RoomSource,long TrackId,string Action,long Revision,Guid Operation,long? Node=null,string? Search=null,string? Options=null,Guid? ClientId=null,string? ActorName=null);
 }
 

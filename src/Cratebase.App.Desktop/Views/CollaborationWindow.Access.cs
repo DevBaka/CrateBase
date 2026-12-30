@@ -1,4 +1,4 @@
-using Avalonia;
+﻿using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Layout;
 using Avalonia.Platform.Storage;
@@ -54,10 +54,10 @@ public sealed partial class CollaborationWindow
         if(peer==null||prepareSharing==null)throw new ArgumentException("Zuerst die gemeinsame Verbindung auswählen.");
         if(!returnAccessRows.Values.Any(r=>r.Selected.IsChecked==true))throw new ArgumentException("Mindestens eine eigene Quelle anhaken.");
         var state=await store.ReadAsync(Token);var mirror=state.Mirrors.FirstOrDefault(m=>m.PeerId==peer.Id)??throw new ArgumentException("Bitte die Verbindung zur Shared Collection auswählen, keine einzelne Lesefreigabe.");
-        var collection=state.Collections.First(c=>c.Id==mirror.CollectionId);var host=await prepareSharing(Token);
+        var collection=state.Collections.First(c=>c.Id==mirror.CollectionId);var host=prepareReverseSharing!=null?await prepareReverseSharing(peer,Token):await prepareSharing(Token);
         var access=await CreateAccessInvitations(host.Addresses,null,"Rückfreigabe · "+peer.Name,DateTime.UtcNow.AddDays(90),returnAccessRows.Values);
         await client.ConnectSharedAsync(peer,new(peer.Address,peer.Key,Encrypted:true,SharedId:collection.Id,SharedName:collection.Name,GranularAccess:true),host,ct:Token,reciprocalAccess:access);
-        await changed();status.Text="Eigene Quellen übermittelt. Der andere PC zeigt sie unter Freigaben an. Beide PCs müssen erreichbar sein.";
+        await changed();status.Text="Eigene Quellen übermittelt. Der andere PC zeigt sie unter Freigaben an. Beide PCs müssen online sein; der Rückkanal läuft über den erreichbaren Host.";
     }
     private async Task RefreshAccessRows(CollabState state)
     {
@@ -65,8 +65,8 @@ public sealed partial class CollaborationWindow
         foreach(var collection in state.Collections)definitions.Add((new(LibraryTargetKind.PlaylistFolder,collection.Name,collection.RootId),"Collection · "+collection.Name));
         foreach(var group in (await playlists.GetAllNodesAsync(Token)).Where(n=>n.ParentId==null&&n.NodeType==PlaylistNodeType.Folder))
             if(!definitions.Any(d=>d.Source.PlaylistId==group.Id))definitions.Add((new(LibraryTargetKind.PlaylistFolder,group.Name,group.Id),"Playlist-Ordner · "+group.Name+" · inklusive Unterplaylists"));
-        var indexed=(await localRoots.GetAllAsync(Token)).Select(r=>Path.GetFullPath(r.Path)).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
-        var paths=indexed.Where(path=>!indexed.Any(parent=>!parent.Equals(path,StringComparison.OrdinalIgnoreCase)&&path.StartsWith(parent.TrimEnd('\\','/')+Path.DirectorySeparatorChar,StringComparison.OrdinalIgnoreCase))).Concat(state.AccessFolders).Distinct(StringComparer.OrdinalIgnoreCase);
+        var indexed=(await localRoots.GetAllAsync(Token)).Where(r=>!r.SessionCache&&!LibraryServer.IsVolumeRoot(r.Path)).Select(r=>Path.GetFullPath(r.Path)).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+        var paths=indexed.Where(path=>!indexed.Any(parent=>!parent.Equals(path,StringComparison.OrdinalIgnoreCase)&&path.StartsWith(parent.TrimEnd('\\','/')+Path.DirectorySeparatorChar,StringComparison.OrdinalIgnoreCase))).Concat(state.AccessFolders.Where(p=>!LibraryServer.IsVolumeRoot(p))).Distinct(StringComparer.OrdinalIgnoreCase);
         foreach(var path in paths)
         {var name=new DirectoryInfo(path).Name;if(string.IsNullOrWhiteSpace(name))name=path;definitions.Add((new(LibraryTargetKind.Directory,name,Path:path),"Musikordner · "+path));}
         foreach(var (targetPanel,targetRows) in new[]{(accessPanel,accessRows),(returnAccessPanel,returnAccessRows)}){

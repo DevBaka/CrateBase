@@ -1,4 +1,4 @@
-using System.Collections.Concurrent;
+﻿using System.Collections.Concurrent;
 using Microsoft.AspNetCore.Http;
 using Cratebase.Core.Models;
 namespace Cratebase.Server;
@@ -10,7 +10,9 @@ public sealed partial class Collaboration
     private sealed record SessionAnnouncement(Guid Grant,long Root,DateTime Seen,SessionSource Source,CollabConnection Peer);
     private readonly ConcurrentDictionary<Guid,SessionAnnouncement> sessionSources=new();
     private readonly ConcurrentDictionary<long,List<SessionSource>> localSessionSources=new();
+    private readonly SemaphoreSlim sessionPublicationGate=new(1,1);
     internal readonly ConcurrentDictionary<Guid,CollabConnection> SessionPeers=new();
+    public readonly ConcurrentDictionary<Guid,string> SessionSourceErrors=new();
     public CollabConnection[] AvailableSessionPeers=>SessionPeers.Values.Concat(sessionSources.Values.Where(s=>s.Seen>=DateTime.UtcNow.AddSeconds(-90)).Select(s=>s.Peer with{Id=s.Source.Id,Name=s.Source.Participant+" · "+s.Source.Name})).DistinctBy(p=>p.Id).OrderBy(p=>p.Name).ToArray();
     public async Task<long> LocalSessionRootAsync(CollabConnection peer,CancellationToken ct=default)
     {
@@ -18,7 +20,7 @@ public sealed partial class Collaboration
     }
     public async Task PublishLocalSessionSourcesAsync(long root,CollabHostInfo host,string? folder=null,CancellationToken ct=default,IProgress<Cratebase.Core.Abstractions.ScanProgress>? progress=null)
     {
-        var current=await ReadAsync(ct);var wanted=new List<LibraryTarget>{new(LibraryTargetKind.PersonalCollection,"Persönliche Collection")};
+        var current=await ReadAsync(ct);var wanted=current.SessionShareSelections.TryGetValue(root,out var saved)?saved.ToList():new List<LibraryTarget>{new(LibraryTargetKind.PersonalCollection,"Persönliche Collection")};
         if(folder!=null)
         {
             folder=Path.GetFullPath(folder);if(!Directory.Exists(folder))throw new DirectoryNotFoundException("Musikordner nicht erreichbar.");
@@ -26,14 +28,49 @@ public sealed partial class Collaboration
             await Task.Run(()=>new Cratebase.Scanning.LibraryScanner(tracks,roots,new Cratebase.Tagging.TagLibTagReader()).ScanFolderAsync(rootFolder,folder,progress,ct),ct);
             wanted.Add(new(LibraryTargetKind.Directory,Path.GetFileName(folder.TrimEnd('\\','/')),Path:folder));
         }
-        foreach(var target in wanted)
+        var selected=wanted.Distinct().ToArray();
+        await sessionPublicationGate.WaitAsync(ct);
+        try
         {
-            if(LocalSessionSources(root).Any(s=>current.Grants.Any(g=>g.KeyHash==Hash(s.Invitation.Key)&&g.Source==target)))continue;
-            if(LocalSessionSources(root).Length>=12)throw new ArgumentException("Maximal zwölf Quellen pro Teilnehmer.");
+            await ChangeAsync(s=>s.SessionShareSelections[root]=selected,ct);
+            await PublishSessionChoicesCoreAsync(root,host,selected,ct);
+        }
+        finally{sessionPublicationGate.Release();}
+    }
+    public async Task PublishSessionChoicesAsync(long root,CollabHostInfo host,LibraryTarget[] selected,CancellationToken ct=default)
+    {
+        await sessionPublicationGate.WaitAsync(ct);
+        try{await PublishSessionChoicesCoreAsync(root,host,selected,ct);}
+        finally{sessionPublicationGate.Release();}
+    }
+    private async Task PublishSessionChoicesCoreAsync(long root,CollabHostInfo host,LibraryTarget[] selected,CancellationToken ct)
+    {
+        if(selected.Length>12||host.Addresses.Length==0)throw new ArgumentException("1–12 Freigabequellen und eine erreichbare Route benötigt.");
+        var current=await ReadAsync(ct);var clubRoot=await playlists.EnsureClubRootAsync(ct);
+        bool Matches(CollabGrant grant,LibraryTarget target)=>grant.Source==target||grant.Source==null&&(target.Kind==LibraryTargetKind.ClubCollection&&grant.RootId==clubRoot||target.Kind==LibraryTargetKind.PlaylistFolder&&grant.RootId==target.PlaylistId||target.Kind==LibraryTargetKind.Collection&&grant.RootId==0);
+        var old=LocalSessionSources(root).Where(s=>!current.Grants.Any(g=>g.KeyHash==Hash(s.Invitation.Key)&&selected.Any(t=>Matches(g,t)))).ToArray();
+        if(old.Length>0){var ids=old.Select(s=>s.Id).ToHashSet();var keys=old.Select(s=>Hash(s.Invitation.Key)).ToHashSet();localSessionSources[root]=LocalSessionSources(root).Where(s=>!ids.Contains(s.Id)).ToList();await ChangeAsync(s=>s.Grants.RemoveAll(g=>keys.Contains(g.KeyHash)),ct);}
+        foreach(var target in selected)
+        {
+            if(LocalSessionSources(root).Any(s=>current.Grants.Any(g=>g.KeyHash==Hash(s.Invitation.Key)&&Matches(g,target))))continue;
             var key=await InviteSourceAsync(target,"Session · "+target.Name,new(true,true),DateTime.UtcNow.AddMinutes(3),true,ct);
-            AddLocalSessionSource(root,new(Guid.NewGuid(),Environment.MachineName,target.Name,current.HostId,new(host.Addresses[0],key,Encrypted:true,Addresses:host.Addresses,Name:target.Name),target.Kind==LibraryTargetKind.Directory?"folder":"collection"));
+            AddLocalSessionSource(root,new(Guid.NewGuid(),ParticipantName,target.Name,current.HostId,new(host.Addresses[0],key,Encrypted:true,Addresses:host.Addresses,Name:target.Name),target.Kind==LibraryTargetKind.Directory?"folder":"collection"));
         }
     }
+    internal async Task RestoreSelectedSessionSources(CollabConnection peer,CancellationToken ct)
+    {
+        var root=await LocalSessionRootAsync(peer,ct);
+        await sessionPublicationGate.WaitAsync(ct);
+        try
+        {
+            var current=await ReadAsync(ct);
+            if(!current.SessionShareSelections.TryGetValue(root,out var selected)||selected.Length==0)return;
+            var addresses=!string.IsNullOrWhiteSpace(current.PublicHostAddress)?new[]{current.PublicHostAddress}:current.Relay.Enabled?new[]{CollabRelayAgent.ShareAddress(current.Relay)}:[];
+            if(addresses.Length>0)await PublishSessionChoicesCoreAsync(root,new(current.DirectSharingPort,addresses),selected,ct);
+        }
+        finally{sessionPublicationGate.Release();}
+    }
+
     internal SessionSource[] LocalSessionSources(long root)=>localSessionSources.TryGetValue(root,out var sources)?sources.ToArray():[];
     internal async Task RenewSessionSourcesAsync(long root,CancellationToken ct)
     {
@@ -42,12 +79,18 @@ public sealed partial class Collaboration
         await ChangeAsync(s=>{for(var i=0;i<s.Grants.Count;i++)if(hashes.Contains(s.Grants[i].KeyHash))s.Grants[i]=s.Grants[i] with{ExpiresUtc=DateTime.UtcNow.AddMinutes(3)};},ct);
     }
     internal void AddLocalSessionSource(long root,SessionSource source)=>localSessionSources.AddOrUpdate(root,_=>[source],(_,list)=>list.Where(s=>s.Id!=source.Id).Append(source).ToList());
-    public async Task RemoveLocalSessionSourcesAsync(long root,CancellationToken ct=default)
+    public async Task RemoveLocalSessionSourcesAsync(long root,CancellationToken ct=default,bool forgetSelection=true)
     {
-        if(!localSessionSources.TryRemove(root,out var sources))return;
-        var keys=sources.Select(s=>Hash(s.Invitation.Key)).ToHashSet();await ChangeAsync(s=>s.Grants.RemoveAll(g=>keys.Contains(g.KeyHash)),ct);
-        foreach(var source in sources)sessionSources.TryRemove(source.Id,out _);
+        await sessionPublicationGate.WaitAsync(ct);
+        try
+        {
+            if(!localSessionSources.TryRemove(root,out var sources))sources=[];
+            var keys=sources.Select(s=>Hash(s.Invitation.Key)).ToHashSet();await ChangeAsync(s=>{s.Grants.RemoveAll(g=>keys.Contains(g.KeyHash));if(forgetSelection)s.SessionShareSelections.Remove(root);},ct);
+            foreach(var source in sources)sessionSources.TryRemove(source.Id,out _);
+        }
+        finally{sessionPublicationGate.Release();}
     }
+
     internal SessionSource[] SessionSources(long root)
     {
         var active=DateTime.UtcNow.AddSeconds(-90);

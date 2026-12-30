@@ -6,6 +6,12 @@ namespace Cratebase.Server;
 public sealed partial class Collaboration
 {
     private long? HostRoomRoot;
+    private async Task<CollabGrant> HostPlaybackGrant(long root,CancellationToken ct)
+    {
+        var existing=(await ReadAsync(ct)).Grants.FirstOrDefault(g=>g.RootId==root&&g.ExpiresUtc>DateTime.UtcNow&&g.Rights.Stream&&g.Rights.ListenTogether);
+        if(existing==null)return await NativeGrant(ct,root);
+        return nativeRoomGrants.GetOrAdd(root,_=>existing with{Id=Guid.NewGuid(),Label=ParticipantName,ExpiresUtc=DateTime.MaxValue,Rights=new(true,true,true,true,true,true)});
+    }
     private async Task<RoomAudioContinuation?> AudioContinuation(CollabGrant grant,CollabRoomState response,CancellationToken ct)
     {
         if(response.Mix is {} pending&&response.PositionMs<pending.Markers.StartMs)
@@ -29,8 +35,7 @@ public sealed partial class Collaboration
     {
         if(!settings.AllowHostRoomPlayback||HostRoomRoot is not {} root)return null;
         await RenewSessionSourcesAsync(root,ct);
-        var state=await ReadAsync(ct);var grant=state.Grants.FirstOrDefault(g=>g.RootId==root&&g.ExpiresUtc>DateTime.UtcNow&&g.Rights.Stream&&g.Rights.ListenTogether);
-        if(grant==null)grant=await NativeGrant(ct,root);
+        var state=await ReadAsync(ct);var grant=await HostPlaybackGrant(root,ct);
         var response=await LocalRoom(grant,null,cache,settings,ct);var track=response.Track==null?null:await tracks.GetByIdAsync(response.Track.Id,ct);
         if(track!=null)track=await RoomDuration(track,settings,ct);
         string? path=null;if(track!=null){var rootsList=await roots.GetAllAsync(ct);path=LibraryServer.ContainedPath(rootsList.First(r=>r.Id==track.LibraryRootId).Path,track.RelativePath);}
@@ -40,7 +45,7 @@ public sealed partial class Collaboration
     internal async Task ControlHostRoom(RemotePlaybackCommand input,StreamCache cache,ServerSettings settings,CancellationToken ct)
     {
         if(HostRoomRoot is not {} root)return;
-        var grant=(await ReadAsync(ct)).Grants.FirstOrDefault(g=>g.RootId==root&&g.ExpiresUtc>DateTime.UtcNow&&g.Rights.Stream&&g.Rights.ListenTogether)??await NativeGrant(ct,root);
+        var grant=await HostPlaybackGrant(root,ct);
         var state=await LocalRoom(grant,null,cache,settings,ct);
         var action=input.Action=="toggle"?(state.Playing?"pause":"resume"):input.Action=="play"?"resume":input.Action;
         if(action=="leave"){HostRoomRoot=null;return;}
@@ -49,7 +54,7 @@ public sealed partial class Collaboration
     internal async Task QueueHostSelection(IReadOnlyList<long> ids,bool play,StreamCache cache,ServerSettings settings,CancellationToken ct)
     {
         if(HostRoomRoot is not {} root)throw new ArgumentException("Zuerst im Web-Hörraum als Ausgabe Host · Desktop-App auswählen.");
-        var state=await ReadAsync(ct);var grant=state.Grants.FirstOrDefault(g=>g.RootId==root&&g.ExpiresUtc>DateTime.UtcNow&&g.Rights.Stream&&g.Rights.ListenTogether)??await NativeGrant(ct,root);
+        var state=await ReadAsync(ct);var grant=await HostPlaybackGrant(root,ct);
         var scope=await AccessScopeAsync(grant,ct);
         foreach(var id in ids.Distinct())
         {

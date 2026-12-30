@@ -5,12 +5,12 @@ namespace Cratebase.App.Desktop.Views;
 public sealed partial class WorkspaceWindow {
  private Flyout? _playerTagMenu;
  private void ShowPlayerTagMenu(Control target,string field){
-  var trackId=_player.CurrentTrack?.Id;
+  var trackId=CurrentTaggingTrack?.Id;var remote=RemoteTagPane;
   var variants=field=="love"?new[]{("happylove","Happy"),("sadlove","Sad")}:new[]{("remixrap","Rap"),("remixmetal","Metal"),("remixpop","Pop"),("remixschlager","Schlager / Ballermann"),("remixothers","Others")};
   var panel=new StackPanel{Spacing=4};var flyout=new Flyout{Content=panel};_playerTagMenu?.Hide();_playerTagMenu=flyout;
   foreach(var option in new[]{("","Ohne Untertyp")}.Concat(variants).Append(("remove","Markierung entfernen"))){
    var button=new Button{Content=option.Item2,HorizontalAlignment=Avalonia.Layout.HorizontalAlignment.Stretch};
-   button.Click+=async(_,_)=>{flyout.Hide();await Safe(async()=>{if(_player.CurrentTrack is not {} track||track.Id!=trackId){Status("Track gewechselt · Tag-Auswahl bitte erneut öffnen.");return;}await SetFlag([track.Id],field,option.Item1!="remove");foreach(var variant in variants)await SetFlag([track.Id],variant.Item1,variant.Item1==option.Item1);ScheduleCommunityRefresh();});};panel.Children.Add(button);
+   button.Click+=async(_,_)=>{flyout.Hide();await Safe(async()=>{if(CurrentTaggingTrack is not {} track||track.Id!=trackId){Status("Track gewechselt · Tag-Auswahl bitte erneut öffnen.");return;}if(remote!=null){if(!ReferenceEquals(RemoteTagPane,remote)){Status("Remote-Song gewechselt.");return;}await remote.SetRemoteFlagAsync(field,option.Item1!="remove");foreach(var variant in variants)await remote.SetRemoteFlagAsync(variant.Item1,variant.Item1==option.Item1);await ReloadBrowsers();RefreshPlayerFlags();return;}await SetFlag([track.Id],field,option.Item1!="remove");foreach(var variant in variants)await SetFlag([track.Id],variant.Item1,variant.Item1==option.Item1);ScheduleCommunityRefresh();});};panel.Children.Add(button);
   }flyout.ShowAt(target);
  }
  private async Task RenamePlayerCustomTag(string key){

@@ -1,4 +1,4 @@
-using System.Net;
+﻿using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Net.Sockets;
@@ -111,10 +111,10 @@ internal static class CollabSyncChecks
         Check(feed.Length==2&&feed.Any(a=>a.Kind=="review")&&feed.Any(a=>a.Kind=="collection"),"Scoped feed includes explicit reviews, ratings and collection additions");
         var secureKey2=await server.Collaboration.InviteAsync(collection.Id,"Bob",new(true,false,false,true),DateTime.UtcNow.AddDays(1),true,encrypted:true);
         var bob=securePeer with{Id=Guid.NewGuid(),Key=secureKey2};var room=await secureClient.RoomAsync(securePeer);
-        var play=new CollabRoomCommand("play",room.Revision,Guid.NewGuid(),id);room=await secureClient.RoomCommandAsync(securePeer,play);
+        var play=new CollabRoomCommand("play",room.Revision,Guid.NewGuid(),id,ActorName:"Alice");room=await secureClient.RoomCommandAsync(securePeer,play);
         var repeated=await secureClient.RoomCommandAsync(securePeer,play);
         Check(repeated.Queue.Length==1&&room.Playing&&(await secureClient.RoomAsync(bob)).Queue.Single().AddedBy=="Alice","Shared room playback is visible to another participant and retries never duplicate queue items");
-        room=await secureClient.RoomCommandAsync(bob,new("pause",room.Revision,Guid.NewGuid()));
+        room=await secureClient.RoomCommandAsync(bob,new("pause",room.Revision,Guid.NewGuid(),ActorName:"Bob"));
         Check(!room.Playing&&room.ChangedBy=="Bob"&&!(await secureClient.RoomAsync(securePeer)).Playing,"Another participant can control the same listening room");
         room=await secureClient.RoomCommandAsync(bob,new("seek",room.Revision,Guid.NewGuid(),PositionMs:2000));
         Check(Math.Abs((await secureClient.RoomAsync(securePeer)).PositionMs-2000)<1,"A participant's paused seek is shared precisely with the room");
@@ -198,14 +198,14 @@ internal static class CollabSyncChecks
         Check((await server.Collaboration.ReadAsync()).Connections.Count==beforeOffers+1,"Reconnecting preserves return offers and reuses reciprocal credentials without duplicate connections");
         await mirrorClient.ReconcileAsync(groupPeer);await mirrorClient.SyncMirrorsAsync(groupPeer);
         var friendHetzers=(await friendServer.Collaboration.ReadAsync()).Collections.Single(c=>c.Id==hetzers.Id);
-        Check(Directory.GetFiles(friendHetzers.Directory!,"*.wav",SearchOption.AllDirectories).Single().Contains(Path.Combine("Techno","Hard Techno")),"Only the selected shared track is copied to the other PC using the Club genre-folder layout");
+        Check(Path.GetDirectoryName(Directory.GetFiles(friendHetzers.Directory!,"*.wav",SearchOption.AllDirectories).Single())==friendHetzers.Directory,"Only the selected shared track is copied into the flat collection store");
         var friendMusic=Path.Combine(work,"friend-source");Directory.CreateDirectory(friendMusic);WriteTone(Path.Combine(friendMusic,"new.wav"),660);var friendRoot=await friendRoots.AddOrGetAsync(friendMusic,"Friend originals");
         var friendId=await friendTracks.UpsertAsync(new(){LibraryRootId=friendRoot.Id,RelativePath="new.wav",Title="Second contribution",Artist="Friend",GenreRaw="Hardstyle",Format="wav",DurationMs=6000});await friendServer.Collaboration.AddToSharedAsync(friendHetzers.Id,(await friendTracks.GetByIdAsync(friendId))!);
         var reciprocal=(await server.Collaboration.ReadAsync()).Mirrors.Single(m=>m.CollectionId==hetzers.Id);var friendPeer=(await server.Collaboration.ReadAsync()).Connections.Single(p=>p.Id==reciprocal.PeerId);
         using var ownerMirrorClient=new CollaborationClient(server.Collaboration,tracks,roots,lists);
         for(var cycle=0;cycle<3;cycle++){await ownerMirrorClient.ReconcileAsync(friendPeer);await ownerMirrorClient.SyncMirrorsAsync(friendPeer);await mirrorClient.ReconcileAsync(groupPeer);await mirrorClient.SyncMirrorsAsync(groupPeer);}
         Check(Directory.GetFiles(hetzers.Directory!,"*.wav",SearchOption.AllDirectories).Length==2&&Directory.GetFiles(friendHetzers.Directory!,"*.wav",SearchOption.AllDirectories).Length==2,"Contributions from either PC converge into exactly two local files on both sides without copy loops");
-        Check(File.Exists(Path.Combine(hetzers.Directory!,"Cratebase-Hetzers.nml"))&&File.Exists(Path.Combine(friendHetzers.Directory!,"Cratebase-Hetzers.nml")),"Both shared collection folders receive their own NML export");
+        Check(!File.Exists(Path.Combine(hetzers.Directory!,"Cratebase-Hetzers.nml"))&&!File.Exists(Path.Combine(friendHetzers.Directory!,"Cratebase-Hetzers.nml")),"Shared synchronization keeps collections in the database and does not create automatic per-collection NML files");
         WriteTone(Path.Combine(work,"unselected-library.wav"),880);var librarySong=await tracks.UpsertAsync(new(){LibraryRootId=root.Id,RelativePath="unselected-library.wav",Title="Library-only choice",Artist="Owner",GenreRaw="House",Format="wav",DurationMs=6000});
         var libraryPeer=(await friendServer.Collaboration.ReadAsync()).Connections.Single(p=>p.Key==libraryKey);var libraryCatalog=await mirrorClient.CatalogAsync(libraryPeer);var remoteChoice=await mirrorClient.TrackAsync(libraryPeer,librarySong);
         var selectedCopy=await mirrorClient.ImportTrackAsync(libraryPeer,libraryCatalog,remoteChoice,friendHetzers.Directory!,sharedCollection:friendHetzers);await friendLists.AddTracksAsync(await friendServer.Collaboration.SharedInboxAsync(friendHetzers.RootId),[selectedCopy.Id]);

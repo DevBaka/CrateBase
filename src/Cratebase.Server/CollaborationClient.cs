@@ -1,4 +1,4 @@
-using System.Net;
+﻿using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Security.Cryptography;
@@ -102,7 +102,7 @@ public sealed partial class CollaborationClient(Collaboration store,ITrackReposi
     }
     public async Task RefreshAsync(CollabConnection peer,CollabCatalog catalog,CancellationToken ct=default)
     {
-        if(peer.Cached?.Revision==catalog.Revision&&peer.Cached?.Name==catalog.Name&&peer.Cached?.Rights==catalog.Rights&&peer.Cached.ViewerId==catalog.ViewerId&&peer.Cached.SourceKind==catalog.SourceKind)return;
+        if(peer.Cached?.Revision==catalog.Revision&&peer.Cached?.Name==catalog.Name&&peer.Cached?.Rights==catalog.Rights&&peer.Cached.ViewerId==catalog.ViewerId&&peer.Cached.SourceKind==catalog.SourceKind&&peer.Cached.OwnerName==catalog.OwnerName&&peer.Cached.SourcePathLabel==catalog.SourcePathLabel)return;
         await store.ChangeAsync(s=>{var index=s.Connections.FindIndex(p=>p.Id==peer.Id);if(index>=0)s.Connections[index]=s.Connections[index] with{Cached=catalog};},ct);
     }
     public async Task<CollabPage> PageAsync(CollabConnection peer,long nodeId,int offset=0,string? search=null,CancellationToken ct=default,string? revision=null)
@@ -130,6 +130,18 @@ public sealed partial class CollaborationClient(Collaboration store,ITrackReposi
             if(root!=null&&(sharedCollection==null||Path.GetFullPath(root.Path).Equals(Path.GetFullPath(directory),StringComparison.OrdinalIgnoreCase))&&(remote.ContentHash==null||saved.FileHashes.GetValueOrDefault(existing.Id)==remote.ContentHash)&&File.Exists(LibraryServer.ContainedPath(root.Path,existing.RelativePath)))
             {if(applySelectedTags)await ApplyImportedTags(existing,remote,ct);return existing;}
         }
+        if(sharedCollection!=null&&remote.ContentHash is {Length:64} sharedHash)
+        {
+            var knownRoots=(await roots.GetAllAsync(ct)).ToDictionary(r=>r.Id);
+            foreach(var pair in saved.FileHashes.Where(p=>p.Value.Equals(sharedHash,StringComparison.OrdinalIgnoreCase)))
+            {
+                var known=await tracks.GetByIdAsync(pair.Key,ct);if(known==null||!knownRoots.TryGetValue(known.LibraryRootId,out var knownRoot)||!Path.GetFullPath(knownRoot.Path).Equals(Path.GetFullPath(directory),StringComparison.OrdinalIgnoreCase))continue;
+                var knownPath=LibraryServer.ContainedPath(knownRoot.Path,known.RelativePath);if(!File.Exists(knownPath))continue;
+                await using var verify=File.OpenRead(knownPath);if(!Convert.ToHexString(await System.Security.Cryptography.SHA256.HashDataAsync(verify,ct)).Equals(sharedHash,StringComparison.OrdinalIgnoreCase))continue;
+                if(applySelectedTags)await ApplyImportedTags(known,remote,ct);
+                await store.ChangeAsync(s=>{s.ImportedTracks[identity]=known.Id;s.SharedFiles[sharedCollection.Id.ToString("N")+":"+sharedHash]=known.Id;},ct);return known;
+            }
+        }
         if(!Directory.Exists(directory))throw new DirectoryNotFoundException("Zielordner fehlt.");
         var format=remote.Format.ToLowerInvariant().Trim('.');
         if(!new[]{"mp3","flac","wav","aif","aiff","m4a","ogg","opus","aac","wma"}.Contains(format))throw new ArgumentException("Nicht unterstütztes Audioformat: "+format);
@@ -141,8 +153,7 @@ public sealed partial class CollaborationClient(Collaboration store,ITrackReposi
         if(sharedCollection!=null)
         {
             if(remote.ContentHash==null||remote.ContentHash.Length!=64||!remote.ContentHash.All(Uri.IsHexDigit))throw new IOException("Gemeinsame Datei ist noch nicht für die Synchronisierung vorbereitet.");
-            var genre=Cratebase.Import.ClubGenreLayout.Suggest(remote.SubGenre??remote.Genre,"").Folder;
-            targetDirectory=LibraryServer.ContainedPath(directory,genre.Replace('/',Path.DirectorySeparatorChar));Directory.CreateDirectory(targetDirectory);
+            targetDirectory=directory;Directory.CreateDirectory(targetDirectory);
             filename=Collaboration.SafeName(remote.Artist+" - "+remote.Title)+" ["+remote.ContentHash[..12]+"]."+format;
         }
         var destination=LibraryServer.ContainedPath(targetDirectory,filename);

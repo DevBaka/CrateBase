@@ -24,15 +24,17 @@ public sealed partial class CollaborationClient
             state.PersonalTags[identity]=new(t.ClubReady,t.Extended,t.Intro,t.Trash,t.GenreRaw,t.SubGenre,t.Comment,t.Rating,previous?.Lists,previous?.Review,t.Banger,Chill:t.Chill,Ok:t.Ok,Melodic:t.Melodic,Abriss:t.Abriss,Kinky:t.Kinky,GoodVibes:t.GoodVibes,Depressed:t.Depressed,RemixBootleg:t.RemixBootleg,Party:t.Party,Classic:t.Classic,Dark:t.Dark,Uplifting:t.Uplifting,Oldschool:t.Oldschool,Love:t.Love,Sadlove:t.Sadlove,Funny:t.Funny,Custom1:t.Custom1,Custom2:t.Custom2,Custom3:t.Custom3,Custom4:t.Custom4,Custom5:t.Custom5,Custom6:t.Custom6,Happylove:t.Happylove,Remixrap:t.Remixrap,Remixmetal:t.Remixmetal,Remixpop:t.Remixpop,Remixothers:t.Remixothers,Remixschlager:t.Remixschlager);
         }
     }
-    public async Task SavePersonalAsync(Guid host,CollabTrack source,CollabPersonalTags tags,CancellationToken ct=default)
+    public async Task SavePersonalAsync(Guid host,CollabTrack source,CollabPersonalTags tags,CancellationToken ct=default,CollabConnection? sourcePeer=null)
     {
-        await store.SavePersonalAsync(host,source.Id,tags,ct);var state=await store.ReadAsync(ct);
+        var state=await store.ReadAsync(ct);
         // ImportedTracks predates the N-format keys used for reviews.
         var localId=state.ImportedTracks.GetValueOrDefault(host+":"+source.Id);var local=localId>0?await tracks.GetByIdAsync(localId,ct):null;
-        var marked=typeof(CollabPersonalTags).GetProperties().Any(p=>p.PropertyType==typeof(bool?)&&p.GetValue(tags) is true);
+        if(local!=null){var localRoot=(await roots.GetAllAsync(ct)).FirstOrDefault(r=>r.Id==local.LibraryRootId);if(localRoot==null||!File.Exists(LibraryServer.ContainedPath(localRoot.Path,local.RelativePath)))local=null;}
+        var marked=typeof(CollabPersonalTags).GetProperties().Any(p=>p.PropertyType==typeof(bool?)&&p.GetValue(tags) is true)||tags.Rating is >0||tags.Genre!=null||tags.SubGenre!=null||tags.Lists?.Length>0;
         if(local==null&&marked)
         {
-            var peer=store.AvailableSessionPeers.Concat(state.Connections).FirstOrDefault(p=>p.Cached?.HostId==host&&p.Cached.Rights.Download);
+            var peer=sourcePeer??store.AvailableSessionPeers.Concat(state.Connections).FirstOrDefault(p=>p.Cached?.HostId==host&&p.Cached.Rights.Download);
+            if(peer?.Cached?.HostId!=host||peer.Cached.Rights.Download!=true)throw new IOException("Zum Taggen dieses fremden Songs wird Kopierrecht für die ausgewählte Quelle benötigt.");
             if(peer!=null)
             {
                 var target=await store.EnsureTaggedCollectionAsync(create:true,ct:ct)??throw new IOException("Shared Collection fehlt.");
@@ -42,6 +44,7 @@ public sealed partial class CollaborationClient
                 await playlists.AddTracksAsync(await store.SharedInboxAsync(target.RootId,ct),[local.Id],ct);
             }
         }
+        await store.SavePersonalAsync(host,source.Id,tags,ct);
         if(local==null)return;
         await store.RecordPersonalSelectionAsync(localId,tags,ct);
         var fields=new List<string>();

@@ -1,4 +1,4 @@
-using System.Net;
+﻿using System.Net;
 using System.Security.Cryptography;
 using System.Text;
 using Cratebase.Core.Abstractions;
@@ -17,7 +17,7 @@ public sealed partial class LibraryServer(ITrackRepository tracks, ILibraryRootR
 {
     public Collaboration? Collaboration {get;}=collaborationState==null?null:new(collaborationState,tracks,roots,playlists,query,Path.Combine(Path.GetDirectoryName(Path.GetFullPath(cacheDirectory))!,"collab-cache"));
     private CollabSyncWorker? peerSync;
-    public void StartPeerSynchronization(){if(Collaboration!=null&&peerSync==null){Collaboration.InternetHandler=ServeInternetAsync;peerSync=new(Collaboration,tracks,roots,playlists);peerSync.Start();}}
+    public void StartPeerSynchronization(){if(Collaboration!=null&&peerSync==null){Collaboration.InternetHandler=ServeInternetAsync;peerSync=new(Collaboration,tracks,roots,playlists);peerSync.Start();_ = ResumePcFolderIndexesAsync();}}
     private WebApplication? _app;
     private CollabWebHost? _web;
     private readonly SemaphoreSlim _writes = new(1, 1);
@@ -53,11 +53,13 @@ public sealed partial class LibraryServer(ITrackRepository tracks, ILibraryRootR
             });
         });
         var app = builder.Build();
+        await MapReverseSharingAsync(app,ct);
         var keyHash = SHA256.HashData(Encoding.UTF8.GetBytes(settings.AccessKey));
         app.Use(async (context, next) =>
         {
             context.Response.Headers.CacheControl = "no-store";
             context.Response.Headers.XContentTypeOptions = "nosniff";
+            if(context.Request.Path.StartsWithSegments("/relay/v1")||context.Request.Path.StartsWithSegments("/share")){await next(context);return;}
             if(context.Request.Path.StartsWithSegments("/visualizer")){try{await HandleVisualizerAsync(context);}catch(OperationCanceledException) when(context.RequestAborted.IsCancellationRequested){}catch{if(!context.Response.HasStarted)context.Response.StatusCode=503;else context.Abort();}return;}
             if(context.Request.Path.StartsWithSegments("/obs")){await HandleObsAsync(context);return;}
             if(_web!=null&&(context.Request.Path=="/"||context.Request.Path.StartsWithSegments("/web")))
@@ -116,6 +118,7 @@ public sealed partial class LibraryServer(ITrackRepository tracks, ILibraryRootR
             if(request.PositionMs<0||request.Volume is {} v&&(!double.IsFinite(v)||v<0||v>100))throw new ArgumentException("Ungültige Position oder Lautstärke.");
             await playback.CommandAsync(request,token);return Results.NoContent();
         });
+        MapHomeAssistant(app);
         app.MapGet("/api/playlists", async (CancellationToken token) => await playlists.GetAllNodesAsync(token));
         app.MapGet("/api/roots", async (CancellationToken token) => (await roots.GetAllAsync(token)).Where(r=>!r.SessionCache).Select(r => new { r.Id, r.Label }));
         app.MapGet("/api/folders", async (long rootId, string? path, CancellationToken token) =>
@@ -232,6 +235,7 @@ public sealed partial class LibraryServer(ITrackRepository tracks, ILibraryRootR
 
     public async Task StopAsync(CancellationToken ct = default)
     {
+        reverseRegistryStop?.Cancel();if(reverseRegistryTask!=null)try{await reverseRegistryTask;}catch(OperationCanceledException){}reverseRegistryStop?.Dispose();reverseRegistryStop=null;reverseRegistryTask=null;
         await StopHostPlayback();lock(outputGate){outputs.Clear();outputEpoch=Guid.NewGuid().ToString("N");selectedOutput=null;outputRoot=null;outputRevision++;pairingCode=null;}_web?.Clear();_web=null;
         var app = _app; if (app == null) return;
         if(relay!=null){await relay.DisposeAsync();relay=null;}RelayAddress="";activeSettings=null;
@@ -239,7 +243,7 @@ public sealed partial class LibraryServer(ITrackRepository tracks, ILibraryRootR
         try { using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct); timeout.CancelAfter(TimeSpan.FromSeconds(5)); await app.StopAsync(timeout.Token); }
         finally { await app.DisposeAsync();if(Collaboration!=null)await Collaboration.StopRoomsAsync(); }
     }
-    public async ValueTask DisposeAsync() { if(peerSync!=null){await peerSync.DisposeAsync();peerSync=null;}if(Collaboration!=null)await Collaboration.StopInternetAsync();await DisposeSharingAsync();await StopAsync(); revision?.Dispose(); }
+    public async ValueTask DisposeAsync() { await DisposePcFolderIndexesAsync(); if(peerSync!=null){await peerSync.DisposeAsync();peerSync=null;}if(Collaboration!=null)await Collaboration.StopInternetAsync();await DisposeSharingAsync();await StopAsync(); revision?.Dispose(); }
     private async Task Write(Func<Task> action, CancellationToken ct) { await _writes.WaitAsync(ct); try { await action(); } finally { _writes.Release(); } }
     private void Notify(long? id = null) { Interlocked.Increment(ref _revision); Changed?.Invoke(new(id)); }
     private async Task<Track> GetTrack(long id, CancellationToken ct) => await tracks.GetByIdAsync(id, ct) ?? throw new KeyNotFoundException("Track nicht gefunden.");

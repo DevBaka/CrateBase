@@ -15,6 +15,7 @@ public sealed partial class WorkspaceWindow
     private List<KeyValuePair<string,ToggleButton>> AddPlayerFlags(Panel transport,bool includeCommunity=true,bool inlineCustom=false)
     {
         var created=new List<KeyValuePair<string,ToggleButton>>();
+        var remoteLabel=new TextBlock{IsVisible=false,TextWrapping=TextWrapping.Wrap,FontSize=11,Foreground=Brush.Parse("#3597EB")};remoteTagLabels.Add(remoteLabel);transport.Children.Add(remoteLabel);
         var grid=new Grid{ColumnDefinitions=new("*,*,*"),RowDefinitions=new("Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto"),RowSpacing=3,ColumnSpacing=4};transport.Children.Add(grid);
         var customGrid=new Grid{ColumnDefinitions=new("*,*,*"),RowDefinitions=new("Auto,Auto"),RowSpacing=3,ColumnSpacing=4};
         Control customHost=inlineCustom?customGrid:new Expander{Header="Eigene Tags · Rechtsklick zum Umbenennen",Content=customGrid,FontSize=10};Grid.SetRow(customHost,7);Grid.SetColumnSpan(customHost,3);grid.Children.Add(customHost);
@@ -45,9 +46,10 @@ public sealed partial class WorkspaceWindow
     private void PlayerTrackFlagsChanged(object? sender,System.ComponentModel.PropertyChangedEventArgs e)=>RefreshPlayerFlags();
     private void RefreshPlayerFlags()
     {
+        RefreshRemoteTagLabels();
         foreach(var pair in _playerFlags)
         {
-            var track=_player.CurrentTrack;
+            var track=CurrentTaggingTrack;
             var value=track!=null && (pair.Key switch {"club"=>track.ClubReady,"extended"=>track.Extended,"trash"=>track.Trash,"banger"=>track.Banger,"chill"=>track.Chill,"ok"=>track.Ok,"melodic"=>track.Melodic,"abriss"=>track.Abriss,"kinky"=>track.Kinky,"goodvibes"=>track.GoodVibes,"depressed"=>track.Depressed,"remixbootleg"=>track.RemixBootleg,"party"=>track.Party,"classic"=>track.Classic,"dark"=>track.Dark,"uplifting"=>track.Uplifting,"oldschool"=>track.Oldschool,"love"=>track.Love,"sadlove"=>track.Sadlove,"funny"=>track.Funny,"custom1"=>track.Custom1,"custom2"=>track.Custom2,"custom3"=>track.Custom3,"custom4"=>track.Custom4,"custom5"=>track.Custom5,"custom6"=>track.Custom6,"happylove"=>track.Happylove,"remixrap"=>track.Remixrap,"remixmetal"=>track.Remixmetal,"remixpop"=>track.Remixpop,"remixothers"=>track.Remixothers,"remixschlager"=>track.Remixschlager,_=>track.Intro});
             var peer=track?.PeerTagAuthors.GetValueOrDefault(pair.Key);var own=track?.OwnTagFlags.Contains(pair.Key)==true||value&&string.IsNullOrEmpty(peer);
             pair.Value.IsEnabled=track!=null;pair.Value.IsChecked=own;
@@ -58,7 +60,7 @@ public sealed partial class WorkspaceWindow
     }
     private async Task TogglePlayerFlag(string field,CancellationToken ct=default)
     {
-        if(_remotePanes.Any(p=>p?.Playing==true)){Status("Fremden Track unter Freunde & Musik bewerten; die unteren Tags gehören zum lokalen Player.");return;}
+        if(RemoteTagPane is {} remote){await remote.SetRemoteFlagAsync(field,ct:ct);await ReloadBrowsers();await RefreshLists();await RefreshClub();RefreshPlayerFlags();Status("Eigene Kopie gespeichert · Remote-Song getaggt und einsortiert.");return;}
         var loaded=_player.CurrentTrack;
         await _playerFlagGate.WaitAsync(ct);
         try

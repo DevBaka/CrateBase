@@ -1,0 +1,30 @@
+{
+  "title": "Cratebase",
+  "config": {
+    "step": {
+      "user": {
+        "title": "Cratebase verbinden",
+        "description": "Cratebase muss laufen. Adresse und API-Schlüssel stehen unter Handy-Server. Kein Einladungs- oder OBS-Link.",
+        "data": {
+          "url": "Serveradresse",
+          "api_key": "API-Schlüssel",
+          "name": "Anzeigename"
+        }
+      },
+      "reauth_confirm": {
+        "title": "Cratebase-Zugang erneuern",
+        "data": {
+          "api_key": "Neuer API-Schlüssel"
+        }
+      }
+    },
+    "error": {
+      "invalid_auth": "API-Schlüssel wurde abgewiesen.",
+      "cannot_connect": "Cratebase ist nicht erreichbar oder noch nicht bereit.",
+      "invalid_url": "Bitte http(s)://HOST:PORT ohne weitere Pfade eingeben."
+    },
+    "abort": {
+      "already_configured": "Dieser Cratebase-Server ist bereits eingerichtet."
+    }
+  }
+}

@@ -1,4 +1,4 @@
-using Avalonia.Controls;
+﻿using Avalonia.Controls;
 using Avalonia.Controls.Templates;
 using Avalonia.Layout;
 using Cratebase.Core.Models;
@@ -117,7 +117,7 @@ public sealed partial class CollaborationWindow
     private async Task SaveReview(bool publish)
     {
         if(peer==null||catalog==null||reviewSource==null)throw new ArgumentException("Zuerst Track auswählen.");var source=reviewSource;var tags=EditorTags();
-        await client.SavePersonalAsync(catalog.HostId,source,tags,Token);await changed();
+        await client.SavePersonalAsync(catalog.HostId,source,tags,Token,peer);await changed();
         if(publish)await client.PublishReviewAsync(peer,source.Id,tags,Token);
         await SelectReview(source);status.Text=publish?"Review und gewählte Tags veröffentlicht.":"Persönliche Bewertung lokal gespeichert; nicht veröffentlicht.";
     }
@@ -133,11 +133,10 @@ public sealed partial class CollaborationWindow
     private void ResetPersonalView()
     {suppress=true;try{tagView.SelectedIndex=0;personalListFilter.SelectedItem=null;reviewSource=null;activityList.ItemsSource=null;rawRows.Clear();}finally{suppress=false;}}
     private async Task ChooseDownloadFolder()
-    {if(peer==null)throw new ArgumentException("Zuerst Freigabe auswählen.");var directory=await PickDirectory();if(directory==null)return;await store.ChangeAsync(s=>s.DownloadFolders[peer.Id]=directory,Token);downloadFolder.Text=directory;}
+    {var directory=await PickDirectory();if(directory==null)return;var result=await store.MoveStorageAsync(directory,ct:Token);downloadFolder.Text=result.Directory;status.Text="Gemeinsamer Dateispeicher: "+result.Directory;await changed();}
     private async Task<string?> DownloadDirectory()
     {
-        if(peer==null)return null;var state=await store.ReadAsync(Token);if(state.DownloadFolders.TryGetValue(peer.Id,out var folder)&&Directory.Exists(folder))return folder;
-        await ChooseDownloadFolder();return (await store.ReadAsync(Token)).DownloadFolders.GetValueOrDefault(peer.Id);
+        if(peer==null)return null;var current=await store.ReadAsync(Token);var directory=current.CollectionStorageDirectory??Collaboration.DefaultCollectionDirectory("");Directory.CreateDirectory(directory);return directory;
     }
     private async Task<CollabTrack> SelectImportTags(CollabTrack source)
     {

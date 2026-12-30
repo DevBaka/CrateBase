@@ -1,4 +1,4 @@
-using Cratebase.Core.Abstractions;
+﻿using Cratebase.Core.Abstractions;
 using Cratebase.Core.Models;
 using Dapper;
 using Microsoft.Data.Sqlite;
@@ -7,6 +7,12 @@ namespace Cratebase.Data.Repositories;
 
 public sealed class TrackRepository(SqliteConnectionFactory connectionFactory) : ITrackRepository
 {
+    public async Task RelocateFileAsync(long id,long rootId,string relativePath,CancellationToken ct=default)
+    {
+        if(Path.IsPathRooted(relativePath)||relativePath.Replace('\\','/').Split('/').Any(s=>s is ".." or "."))throw new ArgumentException("Ungültiger relativer Dateipfad.");
+        using var connection=connectionFactory.CreateConnection();
+        await connection.ExecuteAsync(new CommandDefinition("UPDATE track SET library_root_id=@rootId,relative_path=@relativePath,missing_since=NULL WHERE id=@id",new{id,rootId,relativePath},cancellationToken:ct));
+    }
     public async Task SetContentHashAsync(IReadOnlyCollection<long> ids,string hash,CancellationToken ct=default)
     {
         if(hash.Length!=64||!hash.All(Uri.IsHexDigit))throw new ArgumentException("Ungültiger Datei-Hash.");

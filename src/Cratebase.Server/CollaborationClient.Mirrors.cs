@@ -1,4 +1,4 @@
-using System.Text.Json;
+﻿using System.Text.Json;
 using Cratebase.Core.Models;
 using Cratebase.Import;
 namespace Cratebase.Server;
@@ -13,9 +13,9 @@ public sealed partial class CollaborationClient
         if(!existing)await store.ChangeAsync(s=>{if(!s.Mirrors.Any(m=>m.CollectionId==shared)&&peer.Cached!=null)s.GroupOwners[shared]=peer.Cached.HostId;s.Mirrors.Add(new(shared,peer.Id));},ct);
         var saved=await store.ReadAsync(ct);saved.ReciprocalInvitations.TryGetValue(peer.Id,out var previous);
         var reusable=previous!=null&&saved.Grants.Any(g=>g.RootId==collection.RootId&&g.KeyHash==Collaboration.Hash(previous.Key)&&g.ExpiresUtc>DateTime.UtcNow);
-        var key=reusable?previous!.Key:await store.InviteAsync(collection.RootId,Environment.MachineName,new(true,true,true,true),DateTime.UtcNow.AddDays(90),true,ct,true);
-        var libraryKey=invitation.GranularAccess?null:previous?.LibraryKey??await store.InviteAsync(0,Environment.MachineName+" · Library",new(true,true,false,false),DateTime.UtcNow.AddDays(90),true,ct,true);
-        var reciprocal=new CollabInvitation(localHost.Addresses[0],key,Encrypted:true,Addresses:localHost.Addresses,Name:Environment.MachineName,SharedId:shared,SharedName:collection.Name,LibraryKey:libraryKey,Access:reciprocalAccess??previous?.Access,GranularAccess:invitation.GranularAccess);
+        var key=reusable?previous!.Key:await store.InviteAsync(collection.RootId,store.ParticipantName,new(true,true,true,true),DateTime.UtcNow.AddDays(90),true,ct,true);
+        var libraryKey=invitation.GranularAccess?null:previous?.LibraryKey??await store.InviteAsync(0,store.ParticipantName+" · Library",new(true,true,false,false),DateTime.UtcNow.AddDays(90),true,ct,true);
+        var reciprocal=new CollabInvitation(localHost.Addresses[0],key,Encrypted:true,Addresses:localHost.Addresses,Name:store.ParticipantName,SharedId:shared,SharedName:collection.Name,LibraryKey:libraryKey,Access:reciprocalAccess??previous?.Access,GranularAccess:invitation.GranularAccess);
         using var response=await Send(peer,"pair",ct,HttpMethod.Post,new CollabPairRequest(shared,reciprocal));
         await store.ChangeAsync(s=>s.ReciprocalInvitations[peer.Id]=reciprocal,ct);
         await ConnectLibraryAsync(peer,invitation,ct);
@@ -57,7 +57,7 @@ public sealed partial class CollaborationClient
                 }
                 if(offset+page.Tracks.Length>=page.Total||page.Tracks.Length==0)break;
             }
-            await new TraktorNmlWriter(tracks,roots,playlists).ExportCollectionAsync(Path.Combine(directory,"Cratebase-"+Collaboration.SafeName(collection.Name)+".nml"),collection.RootId,ct);
+            // Collection trees stay in the database; NML/filesystem layouts belong to explicit export.
         }
         await store.ChangeAsync(s=>{if(errors.Count==0)s.MirrorErrors.Remove(peer.Id);else s.MirrorErrors[peer.Id]=errors.Count+" Kopien ausstehend: "+string.Join("; ",errors.Take(3));},ct);
     }

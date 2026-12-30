@@ -1,4 +1,4 @@
-using System.Collections.ObjectModel;
+﻿using System.Collections.ObjectModel;
 using System.Text.Json;
 using Avalonia;
 using Avalonia.Controls;
@@ -32,6 +32,7 @@ public sealed partial class CollaborationWindow : Window
     private readonly Func<string> relayStatus;
     private readonly Func<CancellationToken,Task<CollabHostInfo>>? prepareSharing;
     private readonly Func<Task>? stopSharing;
+    private readonly Func<CollabConnection,CancellationToken,Task<CollabHostInfo>>? prepareReverseSharing;
     private readonly CancellationTokenSource lifetime=new();
     private CancellationTokenSource? job;
     private readonly TextBlock status=new(){TextWrapping=TextWrapping.Wrap};
@@ -87,17 +88,17 @@ public sealed partial class CollaborationWindow : Window
     private sealed class RemoteNode(CollabNode node)
     {public CollabNode Node {get;}=node;public string Name=>Node.Name;public bool Expanded{get;set;}public List<RemoteNode> Children {get;}=[];}
     public CollaborationWindow(Collaboration store,ITrackRepository tracks,ILibraryRootRepository roots,IPlaylistRepository playlists,
-        Func<IReadOnlyList<Track>> selection,Func<Task> changed,Action pauseLibrary,Func<bool> serverRunning,Func<CollabRelaySettings,Task>? configureRelay=null,Func<string>? relayStatus=null,Func<CancellationToken,Task<CollabHostInfo>>? prepareSharing=null,Func<Task>? stopSharing=null,Func<string>? webAddress=null,Func<bool>? webAllowHttp=null)
+        Func<IReadOnlyList<Track>> selection,Func<Task> changed,Action pauseLibrary,Func<bool> serverRunning,Func<CollabRelaySettings,Task>? configureRelay=null,Func<string>? relayStatus=null,Func<CancellationToken,Task<CollabHostInfo>>? prepareSharing=null,Func<Task>? stopSharing=null,Func<string>? webAddress=null,Func<bool>? webAllowHttp=null,Func<Task>? setupConnection=null,Func<CollabConnection,CancellationToken,Task<CollabHostInfo>>? prepareReverseSharing=null)
     {
         this.store=store;this.playlists=playlists;this.selection=selection;this.changed=changed;this.pauseLibrary=pauseLibrary;this.serverRunning=serverRunning;
         localTracks=tracks;localRoots=roots;
         this.configureRelay=configureRelay;this.relayStatus=relayStatus??(()=>"Ausgeschaltet");
         this.webAddress=webAddress??(()=>"");this.webAllowHttp=webAllowHttp??(()=>false);
-        this.prepareSharing=prepareSharing;this.stopSharing=stopSharing;
+        this.prepareSharing=prepareSharing;this.stopSharing=stopSharing;this.prepareReverseSharing=prepareReverseSharing;
         client=new(store,tracks,roots,playlists);Title="Collections & Collab";Width=1230;Height=850;MinWidth=850;MinHeight=560;
         WindowStartupLocation=WindowStartupLocation.CenterOwner;
         var layout=new Grid{RowDefinitions=new("Auto,*,Auto,Auto"),Margin=new Thickness(12),RowSpacing=8};
-        var heading=Line(new TextBlock{Text="Freigaben & Zusammenarbeit",FontSize=20,FontWeight=FontWeight.SemiBold},Do("Community · Reviews & Feed",()=>{ShowReviews();return Task.CompletedTask;}));layout.Children.Add(heading);
+        var heading=Line(new TextBlock{Text="Freigaben & Zusammenarbeit",FontSize=20,FontWeight=FontWeight.SemiBold},Do("Community · Reviews & Feed",()=>{ShowReviews();return Task.CompletedTask;}));if(setupConnection!=null)heading.Children.Add(Do("PCs verbinden · Assistent",setupConnection));layout.Children.Add(heading);
         var tabs=workspaceTabs;Grid.SetRow(tabs,1);layout.Children.Add(tabs);
         table=new DataGrid{ItemsSource=rows,AutoGenerateColumns=false,IsReadOnly=true,SelectionMode=DataGridSelectionMode.Extended,CanUserResizeColumns=true};
         foreach(var c in new[]{("Artist","Artist",170d),("Titel","Title",280d),("Genre","Genre",130d),("Subgenre","SubGenre",130d),("BPM","Bpm",65d),("Key","MusicalKey",65d),("Format","Format",65d),("Bitrate","BitrateKbps",70d)})
@@ -169,12 +170,12 @@ public sealed partial class CollaborationWindow : Window
         var queueLinks=new CheckBox{Content="Link-Downloads auf Host erlauben",IsChecked=true};var libraryTags=new CheckBox{Content="Änderungen an Tags in Hauptbibliothek erlauben"};var stream=new CheckBox{Content="Streamen",IsChecked=true,IsEnabled=false};var download=new CheckBox{Content="Gemeinsame Dateien kopieren",IsChecked=true,IsEnabled=false};var edit=new CheckBox{Content="Gemeinsame Playlisten bearbeiten",IsChecked=true};var together=new CheckBox{Content="Gemeinsam hören / Raum steuern",IsChecked=true};
         panel.Children.Add(Line(stream,download,edit,together,libraryTags,queueLinks));
         var shared=new CheckBox{Content="Gemeinsame Collection: markierte Songs auf beide PCs kopieren",IsChecked=true};panel.Children.Add(shared);
-        panel.Children.Add(new TextBlock{Text="Nur diese gemeinsame Collection wird automatisch kopiert. Andere Quellen werden ausschließlich über die Auswahl darunter freigegeben. Standardordner: Musik / CollabCollections / Collectionname.",TextWrapping=TextWrapping.Wrap});
+        panel.Children.Add(new TextBlock{Text="Nur diese gemeinsame Collection wird automatisch kopiert. Andere Quellen werden ausschließlich über die Auswahl darunter freigegeben. Gemeinsamer Dateispeicher: Musik / Cratebase Collection. Collections und Playlisten bleiben getrennte Datenbank-Zuordnungen.",TextWrapping=TextWrapping.Wrap});
         shared.IsCheckedChanged+=(_,_)=>{var active=shared.IsChecked==true;sources.IsEnabled=active;edit.IsEnabled=active;together.IsEnabled=active;};
-        panel.Children.Add(Line(Do("Collection-Ordner ändern",async()=>
+        panel.Children.Add(Line(Do("Gemeinsamen Dateispeicher verschieben",async()=>
         {
-            if(sources.SelectedItem is not LocalChoice source||source.Id==0)throw new ArgumentException("Gemeinsame Collection auswählen.");var directory=await PickDirectory();if(directory==null)return;
-            var collection=await store.EnableSharedAsync(source.Id,directory,ct:Token);status.Text="Collection-Ordner: "+collection.Directory;
+            var directory=await PickDirectory();if(directory==null)return;
+            var result=await store.MoveStorageAsync(directory,ct:Token);status.Text="Gemeinsamer Dateispeicher: "+result.Directory;await changed();
         })));
         panel.Children.Add(BuildAccess());
         panel.Children.Add(new TextBlock{Text=Collaboration.RightsNotice,TextWrapping=TextWrapping.Wrap});
@@ -232,14 +233,14 @@ public sealed partial class CollaborationWindow : Window
             {
                 if(prepareSharing==null)throw new InvalidOperationException("Für gemeinsame Kopien wird die automatische Gegenverbindung benötigt.");
                 status.Text="Verbinde gemeinsame Collection und schreibgeschützte Libraries …";
-                var host=await prepareSharing(Token);var returnAccess=await CreateAccessInvitations(host.Addresses,null,"Rückfreigabe",DateTime.UtcNow.AddDays(90),returnAccessRows.Values);
+                var host=prepareReverseSharing!=null?await prepareReverseSharing(connected,Token):await prepareSharing(Token);var returnAccess=await CreateAccessInvitations(host.Addresses,null,"Rückfreigabe",DateTime.UtcNow.AddDays(90),returnAccessRows.Values);
                 await client.ConnectSharedAsync(connected,parsed with{GranularAccess=true},host,receiveDirectory,Token,returnAccess.Length==0?null:returnAccess);await changed();
             }
             else await client.ConnectLibraryAsync(connected,parsed,Token);
             LeaveRoom();StopAudio();ResetPersonalView();peer=connected;catalog=null;nodeId=null;rows.Clear();tree.ItemsSource=null;await Reload();await RefreshPeer();
         };
         tools.Children.Add(Line(invitation,Do("Einladung annehmen",acceptInvitation)));
-        tools.Children.Add(new Expander{Header="Optionale Einstellungen / Collection-Ordner",Content=Line(name,http,Do("Ordner für gemeinsame Kopien wählen",async()=>{receiveDirectory=await PickDirectory();status.Text=receiveDirectory??"Standardordner wird verwendet.";})),IsExpanded=false});
+        tools.Children.Add(new Expander{Header="Optionale Einstellungen / gemeinsamer Dateispeicher",Content=Line(name,http,Do("Gemeinsamen Dateispeicher verschieben",async()=>{var chosen=await PickDirectory();if(chosen==null)return;var moved=await store.MoveStorageAsync(chosen,ct:Token);receiveDirectory=moved.Directory;status.Text="Gemeinsamer Dateispeicher: "+moved.Directory;})),IsExpanded=false});
         tools.Children.Add(Line(connections,Do("Aktualisieren",RefreshPeer),Do("Verbindung entfernen",async()=>
         {
             if(peer==null)return;var id=peer.Id;LeaveRoom();StopAudio();ResetPersonalView();await store.ChangeAsync(s=>s.Connections.RemoveAll(p=>p.Id==id),Token);peer=null;catalog=null;rows.Clear();tree.ItemsSource=null;await Reload();
@@ -264,7 +265,7 @@ public sealed partial class CollaborationWindow : Window
                 catch{response.Dispose();throw;}
             }),Do("Play/Pause",()=>{if(audio?.State==PlaybackState.Playing)audio.Pause();else audio?.Play();return Task.CompletedTask;}),Do("Stopp",()=>{StopAudio();return Task.CompletedTask;}));
         var actions=Stack();actions.Margin=new Thickness(0);actions.Children.Add(player);
-        actions.Children.Add(Line(downloadFolder,Do("Download-Ordner ändern",ChooseDownloadFolder)));
+        actions.Children.Add(Line(downloadFolder,Do("Dateispeicher verschieben",ChooseDownloadFolder)));
         importActions=Line(localDestinations,Do("Gewählte Tracks lokal übernehmen",ImportSelected),Do("In Club Collection übernehmen",ImportClub),Do("Diesen Teilbaum als eigene Collection übernehmen",ImportTree));importActions.IsEnabled=false;actions.Children.Add(importActions);
         Grid.SetRow(actions,3);layout.Children.Add(actions);
         var edits=Stack();peerEdits=edits;edits.IsEnabled=false;edits.Margin=new Thickness(0);
@@ -316,7 +317,7 @@ public sealed partial class CollaborationWindow : Window
         if(!internetLoaded){setInternetValues?.Invoke(state);internetLoaded=true;}
         await RefreshAccessRows(state);
         FillSharedTargets(state);
-        downloadFolder.Text=peer!=null&&state.DownloadFolders.TryGetValue(peer.Id,out var folder)?folder:"Download-Ordner noch nicht festgelegt";
+        downloadFolder.Text=state.CollectionStorageDirectory??Collaboration.DefaultCollectionDirectory("");
         if(!relayLoaded){setRelayValues?.Invoke(state.Relay);relayLoaded=true;}RefreshPending();
         suppress=true;try
         {
@@ -384,7 +385,7 @@ public sealed partial class CollaborationWindow : Window
             var selectedTags=await SelectImportTags(rawRows.GetValueOrDefault(track.Id)??track);
             var state=await store.ReadAsync(Token);var existing=state.PersonalTags.GetValueOrDefault(Collaboration.TrackIdentity(catalog.HostId,track.Id));
             var tags=new CollabPersonalTags(selectedTags.Club,selectedTags.Extended,selectedTags.Intro,selectedTags.Trash,selectedTags.Genre,selectedTags.SubGenre,selectedTags.Comment,selectedTags.Rating,existing?.Lists,existing?.Review);
-            await client.SavePersonalAsync(catalog.HostId,selectedTags,tags,Token);
+            await client.SavePersonalAsync(catalog.HostId,selectedTags,tags,Token,peer);
             // Playlist membership references the owner's audio. Copy selected tags as our
             // authored review instead of overwriting the owner's global metadata.
             if(!offline)await client.PublishReviewAsync(peer,track.Id,tags with{Review=null,Lists=null},Token);

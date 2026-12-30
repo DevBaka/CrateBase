@@ -6,7 +6,7 @@ namespace Cratebase.Server;
 
 public sealed record CollabRoomEntry(Guid Id,long TrackId,string AddedBy,string Title="",string Artist="",string? ContentHash=null,bool Automatic=false);
 public sealed record CollabRoomState(long Revision,CollabRoomEntry[] Queue,int Index,bool Playing,double PositionMs,DateTime ServerUtc,string ChangedBy,CollabTrack? Track,string PlaybackMode="order",RoomMixInfo? Mix=null,string MixStyle="off",bool HostPlaybackAvailable=false,bool HostPlayback=false,bool LinkDownloadsAvailable=false,Guid? HistorySessionId=null,ShufflePreferences? ShufflePreferences=null,string? MixStatus=null,long? RootId=null,string? ContinuousAudioKey=null,double? AudioPositionMs=null);
-public sealed record CollabRoomCommand(string Action,long Revision,Guid Operation,long? TrackId=null,Guid? EntryId=null,double? PositionMs=null,string? PlaybackMode=null,string? MixStyle=null,RoomMixMarkers? Markers=null,long? ExpectedNextTrackId=null,string? OutputDevice=null,ShufflePreferences? ShufflePreferences=null,LiveDjSettings? DjSettings=null,string? ExpectedMixKey=null);
+public sealed record CollabRoomCommand(string Action,long Revision,Guid Operation,long? TrackId=null,Guid? EntryId=null,double? PositionMs=null,string? PlaybackMode=null,string? MixStyle=null,RoomMixMarkers? Markers=null,long? ExpectedNextTrackId=null,string? OutputDevice=null,ShufflePreferences? ShufflePreferences=null,LiveDjSettings? DjSettings=null,string? ExpectedMixKey=null,Guid? ClientId=null,string? ActorName=null);
 
 public sealed partial class Collaboration
 {
@@ -50,7 +50,7 @@ public sealed partial class Collaboration
         var groupState=await ReadAsync(ct);var group=groupState.Collections.FirstOrDefault(c=>c.RootId==grant.RootId&&c.Shared);
         if(group!=null&&groupState.GroupOwners.TryGetValue(group.Id,out var owner)&&owner!=groupState.HostId)
         {
-            var connection=groupState.Connections.FirstOrDefault(p=>p.Cached?.HostId==owner&&groupState.Mirrors.Any(m=>m.CollectionId==group.Id&&m.PeerId==p.Id))??throw new InvalidOperationException("Gemeinsamer Hörraum-Besitzer nicht verbunden.");
+            var connection=groupState.Connections.LastOrDefault(p=>p.Cached?.HostId==owner&&groupState.Mirrors.Any(m=>m.CollectionId==group.Id&&m.PeerId==p.Id))??throw new InvalidOperationException("Gemeinsamer Hörraum-Besitzer nicht verbunden.");
             using var client=new CollaborationClient(this,tracks,roots,playlists);
             if(command?.Action is "play" or "enqueue")
             {
@@ -103,7 +103,7 @@ public sealed partial class Collaboration
                 if(!room.Operations.ContainsKey(command.Operation))
                 {
                     if(command.Revision!=room.Revision){if(command.Action=="approve-mix")room.PendingPreviewKey=null;context.Response.StatusCode=409;return;}
-                    var position=room.Position(now);var action=command.Action;
+                    var position=room.Position(now);var action=command.Action;var actor=RoomActor(grant,command);
                     command.DjSettings?.Validate();
                     if(action=="dj-settings"&&command.DjSettings==null)throw new ArgumentException("DJ-Einstellungen fehlen.");
                     if(action=="approve-mix"&&(room.MixJob?.IsCompletedSuccessfully!=true||command.ExpectedMixKey==null||command.ExpectedMixKey!=room.MixJob!.Result.Info.Key))throw new ArgumentException("Vorschlag geändert; aktuellen Übergang erneut prüfen.");
@@ -138,7 +138,7 @@ public sealed partial class Collaboration
                             var insertion=room.Queue.FindIndex(Math.Max(0,room.Index+1),e=>e.Automatic);
                             if(insertion<0)insertion=room.Queue.Count;
                             if(audibleMix)insertion=Math.Max(insertion,room.Index+2);
-                            room.Queue.Insert(insertion,new(Guid.NewGuid(),requested!.Id,grant.Label,requested.DisplayTitle,requested.DisplayArtist,current.FileHashes.GetValueOrDefault(requested.Id)));
+                            room.Queue.Insert(insertion,new(Guid.NewGuid(),requested!.Id,actor,requested.DisplayTitle,requested.DisplayArtist,current.FileHashes.GetValueOrDefault(requested.Id)));
                             if(room.Index<0){room.Index=insertion;position=0;room.Playing=true;room.MixActive=false;room.MixKey=null;room.Markers=null;}
                             break;
                         case "play":
@@ -164,7 +164,7 @@ public sealed partial class Collaboration
                                 if(queuedOccurrence>=0)room.Queue.RemoveAt(queuedOccurrence);
                             }
                             var playIndex=room.Index+1;
-                            room.Queue.Insert(playIndex,new(Guid.NewGuid(),requested!.Id,grant.Label,requested.DisplayTitle,requested.DisplayArtist,current.FileHashes.GetValueOrDefault(requested.Id)));
+                            room.Queue.Insert(playIndex,new(Guid.NewGuid(),requested!.Id,actor,requested.DisplayTitle,requested.DisplayArtist,current.FileHashes.GetValueOrDefault(requested.Id)));
                             room.Index=playIndex;room.Playing=true;position=0;break;
                         case "output":HostRoomRoot=command.OutputDevice=="desktop"?grant.RootId:null;break;
                         case "automix":room.ContinuityEntry=null;if(command.PlaybackMode!=null)room.Mode=command.PlaybackMode;await state.WriteAsync("room-automix-style:"+grant.RootId,command.MixStyle!,ct);room.MixStyle=command.MixStyle!;room.MixActive=false;room.MixKey=null;room.Markers=null;room.MixCancel?.Cancel();room.MixJob=null;break;
@@ -186,7 +186,7 @@ public sealed partial class Collaboration
                         default:throw new ArgumentException("Unbekannte Raumaktion.");
                     }
                     if((action is "mode" or "automix")&&command.PlaybackMode!=null)await state.WriteAsync("room-playback-mode:"+grant.RootId,command.PlaybackMode,ct);
-                    room.PositionMs=position;room.Updated=now;room.ChangedBy=grant.Label;room.Revision++;
+                    room.PositionMs=position;room.Updated=now;room.ChangedBy=actor;room.Revision++;
                     if(action is "seek" or "next" or "previous" or "clear"||removesCurrent||action=="play"&&!PlaybackIdentity.Same(track,requested)){room.AudioSessionId=Guid.NewGuid();room.AudioOffsetMs=-position;}
                     if(room.Operations.Count>=512)foreach(var old in room.Operations.OrderBy(p=>p.Value).Take(256).ToArray())room.Operations.Remove(old.Key);
                     room.Operations[command.Operation]=now;track=await CurrentTrack();

@@ -31,6 +31,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Build failed' }
           dotnet artifacts/main-check/Cratebase.IntegrationTests.dll --github-update-checks
           if ($LASTEXITCODE -ne 0) { throw 'Update checks failed' }
+          dotnet artifacts/main-check/Cratebase.IntegrationTests.dll --automatic-update-checks
+          if ($LASTEXITCODE -ne 0) { throw 'Automatic installation checks failed' }
           powershell.exe -NoProfile -ExecutionPolicy Bypass -File tests/installer-checks.ps1
           if ($LASTEXITCODE -ne 0) { throw 'Installer checks failed' }
       - name: Build Windows installer

@@ -1,0 +1,47 @@
+tag:
+  name: Tag umschalten
+  description: Eigenen Tag am aktuell geladenen Song umschalten. Fremde Tags bleiben erhalten.
+  fields:
+    entity_id:
+      required: true
+      selector:
+        entity:
+          integration: cratebase
+          domain: media_player
+    tag:
+      required: true
+      selector:
+        text:
+add_to_playlist:
+  name: Aktuellen Song in Playlist aufnehmen
+  fields:
+    entity_id:
+      required: true
+      selector:
+        entity:
+          integration: cratebase
+          domain: media_player
+    playlist_id:
+      required: true
+      selector:
+        number:
+          min: 1
+          mode: box
+volume_step:
+  name: Lautstärke schrittweise ändern
+  fields:
+    entity_id:
+      required: true
+      selector:
+        entity:
+          integration: cratebase
+          domain: media_player
+    step:
+      default: 5
+      required: true
+      selector:
+        number:
+          min: -100
+          max: 100
+          step: 1
+          mode: box

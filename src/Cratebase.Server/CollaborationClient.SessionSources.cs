@@ -17,15 +17,16 @@ public sealed partial class CollaborationClient
     internal async Task RefreshSessionSourcesAsync(CollabConnection peer,CancellationToken ct)
     {
         var state=await store.ReadAsync(ct);if(peer.Cached?.Rights.ListenTogether!=true)return;
+        await store.RestoreSelectedSessionSources(peer,ct);
         var ownRoot=await store.LocalSessionRootAsync(peer,ct);
         var identity=(state.HostId,peer.Id);if(lastSourcePublish.TryGetValue(identity,out var sent)&&DateTime.UtcNow-sent<TimeSpan.FromSeconds(20))return;
         lastSourcePublish[identity]=DateTime.UtcNow;
         var local=store.LocalSessionSources(ownRoot);
         await store.RenewSessionSourcesAsync(ownRoot,ct);
-        using var response=await Send(peer,"session-sources",ct,HttpMethod.Post,new SessionSourcePost(state.HostId,Environment.MachineName,local));
+        using var response=await Send(peer,"session-sources",ct,HttpMethod.Post,new SessionSourcePost(state.HostId,store.ParticipantName,local));
         var offers=await Metadata<SessionSource[]>(response,ct);if(offers.Length>128)throw new IOException("Zu viele Session-Freigaben.");
         var active=offers.Where(s=>s.HostId!=state.HostId).Select(s=>s.Id).ToHashSet();
-        foreach(var old in store.SessionPeers.Keys.Where(id=>!active.Contains(id)))store.SessionPeers.TryRemove(old,out _);
+        foreach(var old in store.SessionPeers.Where(p=>p.Value.Key==peer.Key&&!active.Contains(p.Key)).Select(p=>p.Key))store.SessionPeers.TryRemove(old,out _);
         foreach(var offer in offers.Where(s=>s.HostId!=state.HostId))if(!store.SessionPeers.ContainsKey(offer.Id))
         {var source=peer with{Id=offer.Id,Name=offer.Participant+" · "+offer.Name,SessionSourceId=offer.Id};store.SessionPeers[offer.Id]=source with{Cached=await CatalogAsync(source,ct)};}
     }

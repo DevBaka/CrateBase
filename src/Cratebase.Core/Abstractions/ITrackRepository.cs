@@ -1,4 +1,4 @@
-using Cratebase.Core.Models;
+﻿using Cratebase.Core.Models;
 
 namespace Cratebase.Core.Abstractions;
 
@@ -24,6 +24,7 @@ public enum TrackTextField
 /// </summary>
 public interface ITrackRepository
 {
+    Task RelocateFileAsync(long id,long rootId,string relativePath,CancellationToken ct=default)=>throw new NotSupportedException();
     Task SetContentHashAsync(IReadOnlyCollection<long> ids,string hash,CancellationToken ct=default)=>Task.CompletedTask;
     Task<Track?> GetByIdAsync(long id, CancellationToken ct = default);
 

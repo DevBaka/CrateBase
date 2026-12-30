@@ -1,7 +1,7 @@
 using System.Collections.Concurrent;
 using Microsoft.AspNetCore.Http;
 namespace Cratebase.Server;
-public sealed record CollabPresence(Guid Client,string Name,bool Listening,string Device,DateTime LastSeenUtc,string Session="room",string? Title=null,string? Artist=null,bool Public=true);
+public sealed record CollabPresence(Guid Client,string Name,bool Listening,string Device,DateTime LastSeenUtc,string Session="room",string? Title=null,string? Artist=null,bool Public=true,string Status="connected");
 public sealed record CollabPresencePost(Guid Client,string Name,bool Listening,string Device="browser",bool Public=true,string Session="room",string? Title=null,string? Artist=null,long Sequence=0);
 public sealed partial class Collaboration
 {
@@ -14,7 +14,8 @@ public sealed partial class Collaboration
     public bool HostPublicPresence {get;set;}=true;
     public void SetPublicPresence(bool visible){HostPublicPresence=visible;if(!visible)HostPresence(false);}
     private long? defaultPresenceRoot;
-    internal void HostPresence(bool listening,string? title=null,string? artist=null){if(!HostPublicPresence){foreach(var key in listeners.Keys.Where(k=>k.Grant==Guid.Empty))listeners.TryRemove(key,out _);return;}if((HostRoomRoot??defaultPresenceRoot) is {} root)listeners[(root,Guid.Empty,Guid.Empty)]=new(Guid.Empty,"Host · Desktop",listening,"desktop",DateTime.UtcNow,HostRoomRoot.HasValue?"room":"own",title,artist);}
+    internal bool DesktopAudioActive;internal string? DesktopTitle,DesktopArtist;
+    internal void HostPresence(bool listening,string? title=null,string? artist=null){DesktopAudioActive=listening;DesktopTitle=title;DesktopArtist=artist;if(!HostPublicPresence){foreach(var key in listeners.Keys.Where(k=>k.Grant==Guid.Empty))listeners.TryRemove(key,out _);return;}if((HostRoomRoot??defaultPresenceRoot) is {} root)listeners[(root,Guid.Empty,Guid.Empty)]=new(Guid.Empty,ParticipantName,listening,"desktop",DateTime.UtcNow,HostRoomRoot.HasValue?"room":"own",title,artist);}
     private async Task HandlePresenceAsync(HttpContext context,CollabGrant grant)
     {
         if(!grant.Rights.Stream||!grant.Rights.ListenTogether)throw new UnauthorizedAccessException();
@@ -41,6 +42,6 @@ public sealed partial class Collaboration
         }
         var active=(await ReadAsync(ct)).Grants.Where(g=>g.ExpiresUtc>now&&g.Rights.Stream&&g.Rights.ListenTogether).Select(g=>g.Id).ToHashSet();
         foreach(var native in nativeRoomGrants.Values)active.Add(native.Id);
-        await context.Response.WriteAsJsonAsync(listeners.Where(p=>p.Key.Root==grant.RootId&&(p.Value.LastSeenUtc>now.AddSeconds(-25)||RadioListening(p.Key))&&(p.Key.Grant==Guid.Empty||active.Contains(p.Key.Grant))).Select(p=>p.Value with{Listening=p.Value.Listening&&(p.Value.LastSeenUtc>now.AddSeconds(-25)||RadioListening(p.Key))}).OrderByDescending(p=>p.Listening).ThenBy(p=>p.Name).ToArray(),ct);
+        await context.Response.WriteAsJsonAsync(listeners.Where(p=>p.Key.Root==grant.RootId&&(p.Value.LastSeenUtc>now.AddSeconds(-25)||RadioListening(p.Key))&&(p.Key.Grant==Guid.Empty||active.Contains(p.Key.Grant))).Select(p=>p.Value with{Listening=p.Value.Listening&&p.Value.LastSeenUtc>now.AddSeconds(-15),Status=p.Value.LastSeenUtc<=now.AddSeconds(-15)?"unconfirmed":p.Value.Session=="own"?"own":p.Value.Listening?"playing":"connected"}).OrderByDescending(p=>p.Listening).ThenBy(p=>p.Name).ToArray(),ct);
     }
 }
