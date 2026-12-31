@@ -25,6 +25,12 @@ internal static class SessionSourcesChecks
             await server.StartAsync(settings);return new(){Directory=dir,Tracks=tracks,Roots=roots,Lists=lists,Query=query,Server=server,Settings=settings,Address=new($"http://127.0.0.1:{port}/")};
         }
         public ValueTask DisposeAsync()=>Server.DisposeAsync();
+        public async Task RestartAsync()
+        {
+            await Server.DisposeAsync();var factory=new SqliteConnectionFactory(Path.Combine(Directory,"library.db"));DatabaseInitializer.EnsureCreated(factory);
+            Server=new LibraryServer(Tracks,Roots,Lists,Query,new TargetActions(Tracks,Roots,Lists,new TagLibTagReader(),Query),new JsonFavoriteProfileStore(Path.Combine(Directory,"favorites.json")),Path.Combine(Directory,"streams"),new LibraryRevision(factory),collaborationState:new WorkspaceStateStore(factory));
+            await Server.StartAsync(Settings);
+        }
     }
     public static async Task RunAsync()
     {
@@ -150,6 +156,80 @@ internal static class SessionSourcesChecks
         await host.Store.RevokeAsync(invite.Id);Check((await web.GetAsync(route+"api/collab/v1/catalog")).StatusCode==HttpStatusCode.ServiceUnavailable,"Revoking the invitation immediately removes its reverse relay registration");
         Console.WriteLine("PASS: two-PC wizard, host-only reachability, bidirectional folders/audio, playlist hierarchy, real actor names, presence and revocation");
     }
+    public static async Task RunOwnProfileAsync()
+    {
+        await using var host=await Fixture.Create();await using var guest=await Fixture.Create();
+        var group=await host.Store.CreateAsync("Shared Collection");await host.Store.EnableSharedAsync(group.RootId,Path.Combine(host.Directory,"collection"));
+        var folder=Path.Combine(host.Directory,"Music");Directory.CreateDirectory(folder);var id=await AddTone(host,folder,"My original",220);
+        var only=await AddTone(host,folder,"Only own mark",440);await host.Query.SetFlagAsync([only],"dark",true);await host.Query.RecordPersonalFlagAsync([only],"dark",true);
+        await host.Query.SetFlagAsync([id],"dark",true);await host.Query.RecordPersonalFlagAsync([id],"dark",true);
+        // A flag inherited from another listener is deliberately not a personal mark.
+        await host.Query.SetFlagAsync([id],"club",true);
+        await host.Store.SetCustomTagNameAsync("custom1","Frost Vibes");
+        var setup=await host.Server.CreatePcHostAsync(host.Address.ToString(),"DJBaka",[(await host.Server.PcShareChoicesAsync()).Single(c=>c.Target.Path==folder).Key]);
+        var joined=await guest.Server.JoinPcHostAsync(setup.Invitation!,"DJBaka-KatLap",["personal"],collectionDirectory:Path.Combine(guest.Directory,"collection"));
+        using var client=new CollaborationClient(guest.Store,guest.Tracks,guest.Roots,guest.Lists);
+        Check(Cratebase.App.Desktop.Views.OwnProfileWindow.NamesSuggestOwnDevice("DJBaka","DJBaka-KatLap")&&!Cratebase.App.Desktop.Views.OwnProfileWindow.NamesSuggestOwnDevice("DJBaka","MrsHetzer"),"Similar device names suggest own-device pairing without identifying a different person as the owner");
+        Check((await guest.Store.ReadAsync()).OwnProfiles.Count==0,"A matching name never automatically grants access to personal tags");
+        try{await client.PairOwnProfileAsync(joined.Peer!,"INVALID");throw new Exception("Invalid own-device code accepted");}catch(UnauthorizedAccessException){}
+        var expired=host.Store.CreateOwnProfileCode();typeof(Collaboration).GetField("ownCodeExpires",System.Reflection.BindingFlags.NonPublic|System.Reflection.BindingFlags.Instance)!.SetValue(host.Store,DateTime.UtcNow.AddSeconds(-1));
+        try{await client.PairOwnProfileAsync(joined.Peer!,expired);throw new Exception("Expired code accepted");}catch(UnauthorizedAccessException){}
+        var code=host.Store.CreateOwnProfileCode();
+        await guest.Store.SetCustomTagNameAsync("custom1","Different meaning");
+        try{await client.PairOwnProfileAsync(joined.Peer!,code);throw new Exception("Conflicting custom fields merged");}catch(HttpRequestException ex) when(ex.StatusCode==HttpStatusCode.BadRequest){}
+        await guest.Store.ChangeAsync(s=>s.CustomTagNames.Remove("custom1"));
+        var receipt=await client.PairOwnProfileAsync(joined.Peer!,code);
+        try{await client.PairOwnProfileAsync(joined.Peer!,code);throw new Exception("Own-device code reused");}catch(UnauthorizedAccessException){}
+        await guest.Store.SynchronizeOwnProfileAsync();
+        Check((await guest.Store.ReadAsync()).CustomTagNames.GetValueOrDefault("custom1")=="Frost Vibes","Own custom-tag labels are copied together with the linked personal profile");
+        await guest.Store.SetCustomTagNameAsync("custom1","Frost Radio");
+        Check((await host.Store.ReadAsync()).CustomTagNames.GetValueOrDefault("custom1")=="Frost Radio","Renaming an own tag from the laptop updates the profile PC too");
+        var folderPeer=(await guest.Store.ReadAsync()).Connections.Single(p=>p.Cached?.SourceKind=="folder");var remote=await client.TrackAsync(folderPeer,id);
+        var own=Collaboration.OwnRemoteTags(await guest.Store.ReadAsync(),remote.Id>0?folderPeer.Cached!.HostId:Guid.Empty,remote);
+        Check(own.Dark==true&&own.Club!=true,"An empty laptop receives the home PC's own tags while somebody else's library flags remain foreign");
+        Check((await guest.Query.TotalsAsync(new(new(LibraryTargetKind.Collection,"All")))).Count==0,"Profile synchronization does not download the music library onto an empty laptop");
+        Check((await guest.Store.ReadAsync()).HostId!=(await host.Store.ReadAsync()).HostId,"Own-device pairing preserves distinct host/device identities");
+        var single=await client.TrackAsync(folderPeer,only);var removed=await client.SetRemoteFlagAsync(folderPeer,single,"dark");
+        await guest.Store.SynchronizeOwnProfileAsync();
+        Check(removed.Tags.Dark==false&&(await host.Query.PersonalFlagsAsync([only])).GetValueOrDefault(only)?.Contains("dark")!=true,"An empty laptop can remove the only profile-owned mark from a remote song without losing the deletion");
+        var cached=await guest.Store.PreparePeerAudioAsync(folderPeer,remote with{ContentHash=null});
+        Check((await guest.Query.PersonalFlagsAsync([cached.Id]))[cached.Id].Contains("dark"),"The current remote playback track has real personal ownership for green Mini-Player / WoW buttons");
+        await guest.Query.SetFlagAsync([cached.Id],"funny",true);await guest.Query.RecordPersonalFlagAsync([cached.Id],"funny",true);
+        await guest.Store.SynchronizeOwnProfileAsync();
+        Check((await host.Query.PersonalFlagsAsync([id]))[id].Contains("funny"),"A laptop tag on a private remote playback cache reaches the home original as the same person's own mark");
+        await guest.Query.RecordPersonalFlagAsync([cached.Id],"custom1",true);await guest.Query.SetFlagAsync([cached.Id],"custom1",true);await guest.Store.SynchronizeOwnProfileAsync();
+        Check((await host.Query.PersonalFlagsAsync([id]))[id].Contains("custom1"),"An own named custom tag reaches the home original with its shared label");
+        await host.Query.SetFlagAsync([id],"love",true);await host.Query.RecordPersonalFlagAsync([id],"love",true);
+        await guest.Store.SynchronizeOwnProfileAsync();
+        Check((await guest.Query.PersonalFlagsAsync([cached.Id]))[cached.Id].Contains("love"),"New home tags travel back to the laptop's playing track");
+        await guest.Query.RecordPersonalFlagAsync([cached.Id],"dark",false);await guest.Query.SetFlagAsync([cached.Id],"dark",false);
+        await guest.Store.SynchronizeOwnProfileAsync();
+        Check(!(await host.Query.PersonalFlagsAsync([id]))[id].Contains("dark"),"Removing a personal tag propagates as a durable deletion instead of being re-added by the other PC");
+        var updated=await client.TrackAsync(folderPeer,id);var toggled=await client.SetRemoteFlagAsync(folderPeer,updated,"love");
+        Check(toggled.Tags.Love==false,"Clicking a profile-owned green tag in the remote player removes it instead of treating it as somebody else's mark");
+        await guest.Store.SynchronizeOwnProfileAsync();
+        Check(!(await host.Query.PersonalFlagsAsync([id]))[id].Contains("love"),"The actual remote-tagging workflow synchronizes its removal back home");
+        var profilePeer=joined.Peer! with{Key=receipt.Key};
+        try{await client.CatalogAsync(profilePeer);throw new Exception("Profile token accessed catalog");}catch(UnauthorizedAccessException){}
+        try{await client.RoomAsync(profilePeer);throw new Exception("Profile token controlled room");}catch(UnauthorizedAccessException){}
+        Check(true,"The dedicated profile credential grants neither music-library access nor room control");
+        // Capture an offline edit, let home change the same field, then resume sync.
+        var state=await guest.Store.ReadAsync();var funny=state.OwnProfileFlags.Values.Single(f=>f.Field=="funny"&&f.Value);
+        await guest.Store.ChangeAsync(s=>s.OwnProfilePending[funny.Key]=funny with{Value=false});
+        await host.Query.RecordPersonalFlagAsync([id],"funny",false);await host.Query.RecordPersonalFlagAsync([id],"funny",true);
+        await guest.Store.SynchronizeOwnProfileAsync();
+        Check((await guest.Store.ReadAsync()).OwnProfiles.Values.Single().Status.Contains("Konflikt"),"Contradictory offline changes are detected and reported instead of silently overwriting the home version");
+        var beforeRestart=(await guest.Store.ReadAsync()).OwnProfileJournal;await guest.RestartAsync();
+        Check((await guest.Store.ReadAsync()).OwnProfiles.Count==1&&(await guest.Store.ReadAsync()).OwnProfileJournal==beforeRestart,"Device credentials and change-journal progress survive an actual server/database restart");
+        await guest.Store.SynchronizeOwnProfileAsync();
+        Check(!(await host.Query.PersonalFlagsAsync([id]))[id].Contains("dark"),"Restarting and replaying the sync does not resurrect a removed tag");
+        var grant=(await host.Store.ReadAsync()).Grants.Single(g=>g.KeyHash==Collaboration.Hash(receipt.Key));await host.Store.RevokeAsync(grant.Id);
+        await guest.Query.RecordPersonalFlagAsync([cached.Id],"oldschool",true);
+        try{await guest.Store.SynchronizeOwnProfileAsync();throw new Exception("Revoked profile still synchronized");}catch(UnauthorizedAccessException){}
+        Check((await guest.Store.ReadAsync()).OwnProfilePending.Values.Any(f=>f.Field=="oldschool"),"Revocation stops profile access and retains unsent local changes");
+        await guest.Store.DisconnectOwnProfileAsync();
+        Check((await guest.Store.ReadAsync()).OwnProfiles.Count==0&&(await guest.Query.PersonalFlagsAsync([cached.Id]))[cached.Id].Contains("oldschool"),"A revoked device can unlink cleanly while keeping its personal tags");
+    }
     public static async Task RunRemotePlaybackAsync()
     {
         await using var host=await Fixture.Create();await using var guest=await Fixture.Create();
@@ -198,6 +278,27 @@ internal static class SessionSourcesChecks
         Check(hostOutput?.Track?.Title==remote.Title&&File.Exists(hostOutput?.Path),"Shared desktop output has actual audio even when no collection mirror contains this song");
         var paused=await guest.Server.ReadListeningRoomAsync(localRoot,new("pause",room.Revision,Guid.NewGuid()));
         Check(!paused.Playing&&!(await host.Server.ReadListeningRoomAsync(collection.RootId)).Playing,"Shared pause controls the authoritative room rather than an unrelated solo player");
+        var tagged=await client.SetRemoteFlagAsync(peer,remote,"dark",true);
+        await guest.Server.PlayListeningSourceAsync(tagged.Local.Id,new(new(LibraryTargetKind.PersonalCollection,"Personal"),"Remote only",Sort:"title",Descending:true));
+        var resumed=await host.Server.ReadListeningRoomAsync(collection.RootId);
+        Check(resumed.Playing&&resumed.Track?.Title==remote.Title,"Starting a tagged local copy from Personal Collection forwards the exact source to the shared host instead of requiring a host-side click");
+        var hostRoom=((System.Collections.IDictionary)typeof(Collaboration).GetField("rooms",System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic)!.GetValue(host.Store)!)[collection.RootId]!;
+        var selection=hostRoom.GetType().GetField("Source")!.GetValue(hostRoom)!;
+        using(var selectionOptions=JsonDocument.Parse((string)selection.GetType().GetField("Options")!.GetValue(selection)!))
+            Check((string?)selection.GetType().GetField("Search")!.GetValue(selection)=="Remote only"&&selectionOptions.RootElement.GetProperty("descending").GetBoolean(),"The host keeps the client's selected source, search and sorting for continuation");
+        await guest.Server.PlayListeningSourceAsync(tagged.Local.Id,new(new(LibraryTargetKind.Collection,"All")));
+        Check((await host.Server.ReadListeningRoomAsync(collection.RootId)).Playing,"A synchronized song selected from the general collection resolves its exact approved remote origin too");
+        var ownFolder=Path.Combine(guest.Directory,"Own Music");Directory.CreateDirectory(ownFolder);
+        var ownId=await AddTone(guest,ownFolder,"Guest original",330);
+        try{await guest.Server.PlayListeningSourceAsync(ownId,new(new(LibraryTargetKind.Directory,"Own Music",Path:ownFolder)));throw new Exception("Unshared folder was published implicitly");}
+        catch(ArgumentException ex) when(ex.Message.Contains("noch nicht freigegeben")){}
+        Check((await host.Server.ReadListeningRoomAsync(collection.RootId)).Track?.Title==remote.Title,"An unshared local folder is not exposed and a rejected selection preserves current host playback");
+        var guestState=await guest.Store.ReadAsync();
+        await guest.Store.ChangeAsync(s=>s.SessionShareSelections[localRoot]=[new(LibraryTargetKind.Directory,"Own Music",Path:ownFolder)]);
+        await guest.Store.PublishSessionChoicesAsync(localRoot,new(guest.Address.Port,[CollabRelayAgent.ShareAddress(guestState.Relay)]),[new(LibraryTargetKind.Directory,"Own Music",Path:ownFolder)]);
+        await guest.Server.PlayListeningSourceAsync(ownId,new(new(LibraryTargetKind.Directory,"Own Music",Path:ownFolder)));
+        var guestSong=await host.Server.ReadListeningRoomAsync(collection.RootId);
+        Check(guestSong.Playing&&guestSong.Track?.Title=="Guest original","A track genuinely owned by the client starts in the host's shared room through the already configured outbound return route");
         var key=await host.Store.InviteSourceAsync(new(LibraryTargetKind.Directory,"Stream only",Path:folder),"No download",new(true),DateTime.UtcNow.AddHours(1),true);
         var limited=await client.OpenSessionSourceAsync(new(host.Address.ToString(),key,Encrypted:true));
         Check((await guest.Store.PreparePeerAudioAsync(limited,remote)).Id>0,"Streaming-only permission permits playback without granting original downloads");

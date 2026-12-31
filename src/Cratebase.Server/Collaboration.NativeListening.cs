@@ -58,6 +58,7 @@ public sealed partial class Collaboration
                 input=input with{TrackId=recovered.Track.Id,ResolvedFromId=selectedId};
             }
         }
+        if(await PlayMirroredSelectionAsync(input,grant,ct))return await NativeRoomAsync(cache,settings,null,ct,grant.RootId);
         await PrepareWebRoomTrackAsync(library,grant,input.TrackId,ct);
         var origin=new RoomSource(library.Id,0,input.Query.Search??"",selectedId,options){NativeSource=input.Query.Source,Label=input.Query.Source.Name};origin.Played.Add(selectedId);
         for(var retry=0;;retry++)

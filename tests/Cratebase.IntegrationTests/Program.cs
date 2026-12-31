@@ -8,6 +8,7 @@ using Cratebase.Data.Repositories;
 using Cratebase.Import;
 using Cratebase.Scanning;
 using Cratebase.Tagging;
+if(args.Contains("--own-profile-checks")){await SessionSourcesChecks.RunOwnProfileAsync();return;}
 if(args.Contains("--remote-transition-checks")){await SessionSourcesChecks.RunRemoteTransitionAsync();return;}
 if(args.Contains("--shared-desktop-audio-checks")){SharedDesktopAudioChecks.Run();return;}
 if(args.Contains("--remote-playback-checks")){await SessionSourcesChecks.RunRemotePlaybackAsync();return;}

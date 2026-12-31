@@ -91,13 +91,69 @@ native Wiedergabeuhr dauerhaft stehen bleibt, übernimmt automatisch der normale
 Dateidecoder für dieselbe Session. Die App meldet diese Ersatzwiedergabe. Die
 Raumsteuerung bleibt verbunden; dies ist keine Umschaltung auf eine eigene Solo-Session.
 
-## Prüfung
+## Eigener Laptop und Heim-PC: persönliche Tags gemeinsam nutzen
+
+Die normale PC-Verbindung teilt Musik, Playlist-Struktur und Bewertungen. Sie
+erklärt zwei Geräte noch nicht zu derselben Person. Dafür gibt es **Eigene
+Geräte · persönliche Tags synchronisieren** im PC-Assistenten sowie **Meine
+eigenen PCs · Tags für Mini-Player / WoW koppeln** im Session-Menü.
+
+1. Auf dem Heim-PC dort einen Gerätecode erzeugen. Er gilt fünf Minuten und
+   kann einmal verwendet werden.
+2. Auf dem Laptop denselben Dialog öffnen, den bereits verbundenen Heim-PC
+   auswählen und dessen Code eingeben. Kein zusätzlicher Musik-Invite nötig.
+3. Die eigenen Tag-Markierungen werden zusammengeführt. Zukünftige Änderungen
+   laufen bei erreichbarem Profil-PC automatisch im Hintergrund; der Dialog
+   zeigt den Stand und ausstehende Änderungen.
+
+Das gilt auch für grüne Tags am laufenden Track im Mini-Player / WoW-Overlay.
+Fremde Bibliotheksmarkierungen werden durch die Kopplung nicht zu eigenen Tags.
+Gleichnamige Geräte wie DJBaka und DJBaka-KatLap bekommen einen Hinweis, werden
+aber niemals allein anhand des Namens gekoppelt. Geräte-IDs bleiben verschieden.
+
+Der Abgleich umfasst die booleschen Tags einschließlich der eigenen Felder und
+deren Namen. Vorhandene persönliche Markierungen bleiben erhalten; entfernte
+Tags werden ebenfalls übertragen. Widersprüchliche Änderungen desselben Felds
+behalten den inzwischen geänderten Stand des Profil-PCs bei und werden im
+Dialog gemeldet. Unverträgliche eigene Feldnamen müssen vor dem Koppeln
+angeglichen werden. Rating, Genre und Kommentare werden hierdurch nicht zu
+einem persönlichen Metadatenprofil erweitert.
+
+Der Gerätecode erteilt einen eigenen, widerrufbaren Zugang ausschließlich für
+diesen Tag-Abgleich. Er erweitert keine Musikfreigabe und erlaubt keine
+Raumsteuerung. Profil-Abgleich allein lädt nicht die ganze Bibliothek herunter.
+Angehörte/getaggte Remote-Dateien nutzen die bestehenden Wiedergabe- und
+Collection-Wege. Der Profil-PC muss erreichbar sein; lokale Änderungen bleiben
+bei Ausfall gespeichert und werden später nachgesendet.
+
+Auf dem Profil-PC können einzelne Kopplungen widerrufen werden. Auf dem Laptop
+kann die Verbindung getrennt werden; eigene Tags bleiben dabei bestehen.
+Für die Funktion müssen beide Desktop-Apps aktualisiert sein.
+
+## Collection-Dateispeicher je PC
+
+Der PC-Assistent zeigt nun ausdrücklich den Collection-Dateispeicher dieses
+PCs an und lässt ihn vor dem Verbinden auswählen. Standard ist der persönliche
+Musikordner mit dem Unterordner Cratebase Collection. Der Pfad wird nicht vom
+Heim-PC auf den Laptop übertragen. Bestehende verwaltete Dateien können mit
+ihren Datenbankzuordnungen umgezogen werden; ursprüngliche Musikordner bleiben
+erhalten. Später lässt sich derselbe Speicher weiter unter Dateispeicher ändern.
+
+## Prüfung der PC-Verbindung
 
 Ein Doppelklick im Remote-Musikordner nutzt im Shared Listening den aktuell
 ausgewählten Hörraum-Zugang. Alte Ordner-Einladungen oder zwischengespeicherte
 Session-Quellen werden nicht als Steuerzugang verwendet. Eine zweite Einladung
 ist dafür nicht nötig; der Ordner muss für diesen Raum freigegeben sein.
 Ordnerfreigaben allein erhalten dadurch keine Hörraum-Steuerrechte.
+
+Auch ein Start aus der persönlichen oder synchronisierten Collection auf dem
+zweiten PC wird an den Host weitergegeben. Ist die ausgewählte lokale Quelle
+für die Session freigegeben, bleiben Suche, Sortierung und Filter für die
+Fortsetzung erhalten. Andernfalls kann eine importierte Kopie anhand ihrer
+gespeicherten Quellidentität über die freigegebene Originalquelle gestartet
+werden. Ein neuer eigener Song benötigt eine ausdrücklich freigegebene Quelle;
+ein Klick auf Play veröffentlicht keine weiteren Ordner.
 
 Der zweite PC lädt den bestätigten Folgetrack während der laufenden Wiedergabe
 in seinen privaten Audiocache. Der Decoder plant nach dem gerenderten Mix die

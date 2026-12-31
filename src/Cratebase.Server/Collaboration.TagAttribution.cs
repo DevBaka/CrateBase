@@ -6,6 +6,7 @@ public sealed partial class Collaboration {
  }
  public async Task SetCustomTagNameAsync(string key,string name,CancellationToken ct=default){
   if(!System.Text.RegularExpressions.Regex.IsMatch(key,"^custom[1-6]$")||string.IsNullOrWhiteSpace(name)||name.Trim().Length>32)throw new ArgumentException("Tagname muss 1–32 Zeichen enthalten.");
+  var profile=await ReadAsync(ct);if(profile.OwnProfiles.Count>0){var link=profile.OwnProfiles.Values.Single();var peer=profile.Connections.Single(p=>p.Id==link.Peer) with{Key=link.Key,SessionSourceId=null};using var client=new CollaborationClient(this,tracks,roots,playlists);var labels=await client.RenameOwnProfileTag(peer,key,name.Trim(),ct);await ChangeAsync(s=>s.CustomTagNames=new(labels),ct);return;}
   await ChangeAsync(s=>s.CustomTagNames[key]=name.Trim(),ct);
  }
  private async Task<object> TagAttributionAsync(CollabState state,CollabGrant grant,Track track,bool owner,CancellationToken ct){

@@ -155,6 +155,7 @@ public sealed partial class LibraryQuery(SqliteConnectionFactory factory) : ILib
         if(TrackMetadata.Get(field).Kind!=MetadataKind.Boolean)throw new ArgumentException("Keine Track-Markierung.");
         using var connection=factory.CreateConnection();using var transaction=connection.BeginTransaction();
         foreach(var id in ids.Distinct())await connection.ExecuteAsync(new CommandDefinition(value?"INSERT OR IGNORE INTO personal_track_tag(track_id,field) SELECT id,@field FROM track WHERE id=@id":"DELETE FROM personal_track_tag WHERE field=@field AND (track_id=@id OR track_id IN(SELECT copy.id FROM track copy JOIN track selected ON selected.id=@id AND selected.content_sha256 IS NOT NULL AND copy.content_sha256=selected.content_sha256))",new{id,field},transaction,cancellationToken:ct));
+        foreach(var id in ids.Distinct())await connection.ExecuteAsync(new CommandDefinition("INSERT INTO personal_tag_change(track_id,field,value) SELECT id,@field,@value FROM track WHERE id=@id",new{id,field,value},transaction,cancellationToken:ct));
         transaction.Commit();
     }
     public async Task SetClubReadyAsync(IReadOnlyCollection<long> ids, bool value, CancellationToken ct = default)

@@ -65,7 +65,20 @@ public sealed partial class Collaboration
             var info=new FileInfo(path);var local=remote.ToLocal();
             foreach(var field in taggedFields)field.Property.SetValue(local,false);
             local.LibraryRootId=root.Id;local.RelativePath=file;local.Format="mp3";local.BitrateKbps=Math.Min(remote.BitrateKbps??320,320);local.FileSizeBytes=info.Length;local.FileModifiedAtUtc=info.LastWriteTimeUtc;
-            local.Id=await tracks.UpsertAsync(local,ct);peerAudioTracks[(peer.Id,remote.Id)]=local.Id;peerAudioVersions[(peer.Id,remote.Id)]=identity;return local;
+            local.Id=await tracks.UpsertAsync(local,ct);peerAudioTracks[(peer.Id,remote.Id)]=local.Id;peerAudioVersions[(peer.Id,remote.Id)]=identity;
+            var origin=new OwnProfileTrack(peer.Cached.HostId,remote.Id,remote.ContentHash);var ownProfile=await ReadAsync(ct);
+            if(ownProfile.OwnProfiles.TryGetValue(peer.Cached.HostId,out var profileLink))
+            {
+                var authority=ownProfile.Connections.Single(p=>p.Id==profileLink.Peer) with{Key=profileLink.Key,SessionSourceId=null};
+                using var profileDeadline=CancellationTokenSource.CreateLinkedTokenSource(ct);profileDeadline.CancelAfter(TimeSpan.FromSeconds(2));
+                try{var resolved=await client.ResolveOwnProfileTrack(authority,origin,profileDeadline.Token);if(resolved.Host!=Guid.Empty&&resolved.Track>0&&(resolved.Hash==null||resolved.Hash.Length==64&&resolved.Hash.All(Uri.IsHexDigit)))origin=resolved;}
+                catch(OperationCanceledException) when(!ct.IsCancellationRequested){/* A slow profile must not delay the audio handoff. Background tag sync can resolve it later. */}
+                catch(Exception ex) when(ex is HttpRequestException or UnauthorizedAccessException or IOException){/* Playback still works if only the profile access was revoked/offline. */}
+            }
+            await ChangeAsync(s=>{s.OwnProfileTracks[local.Id]=origin;s.OwnProfileAliases[TrackIdentity(peer.Cached.HostId,remote.Id)]=new(origin,remote.ContentHash);},ct);
+            ownProfile=await ReadAsync(ct);var ownKey=origin.Key;
+            foreach(var field in taggedFields)if(ownProfile.OwnProfileFlags.TryGetValue(ownKey+"|"+field.Key,out var flag))await ApplyOwnFlag(flag,ct);
+            return local;
         }
         finally{peerAudioGate.Release();}
     }
@@ -120,7 +133,8 @@ public sealed partial class Collaboration
     {
         var current=await ReadAsync(ct);var group=current.Collections.FirstOrDefault(c=>c.RootId==root&&c.Shared);
         if(group==null||!current.GroupOwners.TryGetValue(group.Id,out var owner)||owner==current.HostId)return null;
-        return current.Connections.LastOrDefault(p=>p.SessionSourceId==null&&p.Cached?.HostId==owner&&p.Cached.Rights.Stream&&p.Cached.Rights.ListenTogether&&current.Mirrors.Any(m=>m.CollectionId==group.Id&&m.PeerId==p.Id));
+        return current.Connections.LastOrDefault(p=>p.SessionSourceId==null&&p.Cached?.HostId==owner&&p.Cached.Rights.Stream&&p.Cached.Rights.ListenTogether&&current.Mirrors.Any(m=>m.CollectionId==group.Id&&m.PeerId==p.Id))
+            ??throw new InvalidOperationException("Der Zugang zum Besitzer dieses gemeinsamen Hörraums ist nicht verbunden. Die bestehende PC-Verbindung aktualisieren und dem Hörraum erneut beitreten.");
     }
     private async Task RegisterPeerPlaybackScopeAsync(Track track,CollabGrant target,CancellationToken ct)
     {

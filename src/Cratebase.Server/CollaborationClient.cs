@@ -1,4 +1,4 @@
-﻿using System.Net;
+using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Security.Cryptography;
@@ -20,7 +20,7 @@ public sealed partial class CollaborationClient(Collaboration store,ITrackReposi
     }
     private static void Check(HttpResponseMessage response)
     {
-        if(response.StatusCode==HttpStatusCode.Conflict)throw new InvalidOperationException("Collection inzwischen geändert. Aktualisieren und die Bearbeitung erneut prüfen.");
+        if(response.StatusCode==HttpStatusCode.Conflict)throw new SharedEditConflictException();
         if(response.StatusCode==HttpStatusCode.Unauthorized)throw new UnauthorizedAccessException("Einladung abgelaufen, widerrufen oder ungültig.");
         if(response.StatusCode==HttpStatusCode.Forbidden)throw new UnauthorizedAccessException("Diese Einladung erlaubt die Aktion nicht.");
         response.EnsureSuccessStatusCode();
@@ -179,7 +179,7 @@ public sealed partial class CollaborationClient(Collaboration store,ITrackReposi
             ct.ThrowIfCancellationRequested();File.Move(temporary,destination,false);
             var info=new FileInfo(destination);var local=remote.ToLocal();var libraryRoot=await roots.AddOrGetAsync(directory,"Collab-Import",ct);
             local.LibraryRootId=libraryRoot.Id;local.RelativePath=Path.GetRelativePath(directory,destination).Replace('\\','/');local.FileSizeBytes=info.Length;local.FileModifiedAtUtc=info.LastWriteTimeUtc;
-            local.Id=await tracks.UpsertAsync(local,ct);await store.InitializeImportedFlagsAsync(local,ct);await store.ChangeAsync(s=>{s.ImportedTracks[identity]=local.Id;s.FileHashes[local.Id]=expected;if(sharedCollection!=null)s.SharedFiles[sharedCollection.Id.ToString("N")+":"+expected]=local.Id;},ct);return local;
+            local.Id=await tracks.UpsertAsync(local,ct);await store.InitializeImportedFlagsAsync(local,ct);await store.ChangeAsync(s=>{s.ImportedTracks[identity]=local.Id;s.FileHashes[local.Id]=expected;if(sharedCollection!=null)s.SharedFiles[sharedCollection.Id.ToString("N")+":"+expected]=local.Id;},ct);await tracks.SetContentHashAsync([local.Id],expected,ct);await store.ApplyKnownOwnProfileFlagsAsync(local.Id,expected,ct);return local;
         }
         finally{if(File.Exists(temporary))File.Delete(temporary);}
     }

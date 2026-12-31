@@ -14,7 +14,7 @@ public sealed partial class CollaborationClient
         if(!TrackMetadata.Fields.Any(f=>f.Key==field&&f.Kind==MetadataKind.Boolean))throw new ArgumentException("Unbekannter Tag.");
         var host=peer.Cached?.HostId??throw new IOException("Quellkatalog fehlt.");
         await store.RemoteTaggingGate.WaitAsync(ct);try{
-            var own=(await store.ReadAsync(ct)).PersonalTags.GetValueOrDefault(Collaboration.TrackIdentity(host,source.Id))??new();
+            var own=Collaboration.OwnRemoteTags(await store.ReadAsync(ct),host,source);
             var node=JsonSerializer.SerializeToNode(own)!.AsObject();
             System.Reflection.PropertyInfo Property(string key)=>typeof(CollabPersonalTags).GetProperties().Single(p=>p.Name.Equals(key,StringComparison.OrdinalIgnoreCase));
             void Set(string key,bool value){var property=Property(key);node[property.GetCustomAttributes(typeof(JsonPropertyNameAttribute),false).Cast<JsonPropertyNameAttribute>().FirstOrDefault()?.Name??property.Name]=value;}

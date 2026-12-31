@@ -17,9 +17,12 @@ public interface ILibraryQuery
     Task SetClubReadyAsync(IReadOnlyCollection<long> ids, bool value, CancellationToken ct = default);
     Task<IReadOnlyDictionary<long,IReadOnlySet<string>>> PersonalFlagsAsync(IReadOnlyCollection<long> ids,CancellationToken ct=default)=>Task.FromResult<IReadOnlyDictionary<long,IReadOnlySet<string>>>(new Dictionary<long,IReadOnlySet<string>>());
     Task RecordPersonalFlagAsync(IReadOnlyCollection<long> ids,string field,bool value,CancellationToken ct=default)=>Task.CompletedTask;
+    Task<IReadOnlyList<PersonalTagChange>> PersonalTagChangesAsync(long after,int limit=100,CancellationToken ct=default)=>Task.FromResult<IReadOnlyList<PersonalTagChange>>([]);
+    Task<IReadOnlyList<long>> ContentTrackIdsAsync(string hash,CancellationToken ct=default)=>Task.FromResult<IReadOnlyList<long>>([]);
     Task SetFlagAsync(IReadOnlyCollection<long> ids,string field,bool value,CancellationToken ct=default);
 }
 
+public sealed record PersonalTagChange(long Sequence,long TrackId,string Field,bool Value);
 public enum CopyCollision { Skip, KeepBoth }
 public sealed record TransferProgress(int Completed, int Total, string Message);
 public interface ITargetActions

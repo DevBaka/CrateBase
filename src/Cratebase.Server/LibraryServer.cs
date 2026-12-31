@@ -17,7 +17,7 @@ public sealed partial class LibraryServer(ITrackRepository tracks, ILibraryRootR
 {
     public Collaboration? Collaboration {get;}=collaborationState==null?null:new(collaborationState,tracks,roots,playlists,query,Path.Combine(Path.GetDirectoryName(Path.GetFullPath(cacheDirectory))!,"collab-cache"));
     private CollabSyncWorker? peerSync;
-    public void StartPeerSynchronization(){if(Collaboration!=null&&peerSync==null){Collaboration.InternetHandler=ServeInternetAsync;peerSync=new(Collaboration,tracks,roots,playlists);peerSync.Start();_ = ResumePcFolderIndexesAsync();}}
+    public void StartPeerSynchronization(){if(Collaboration!=null&&peerSync==null){Collaboration.InternetHandler=ServeInternetAsync;peerSync=new(Collaboration,tracks,roots,playlists,()=>Notify());peerSync.Start();_ = ResumePcFolderIndexesAsync();}}
     private WebApplication? _app;
     private CollabWebHost? _web;
     private readonly SemaphoreSlim _writes = new(1, 1);

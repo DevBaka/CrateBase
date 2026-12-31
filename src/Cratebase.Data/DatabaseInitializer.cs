@@ -39,6 +39,12 @@ public static class DatabaseInitializer
             }
             personal.Parameters.Clear();personal.CommandText="INSERT OR IGNORE INTO workspace_state(key,json) VALUES('personal-tags-seeded-v1','true');";personal.ExecuteNonQuery();
         }
+        using(var journal=connection.CreateCommand())
+        {
+            journal.Transaction=transaction;
+            journal.CommandText="CREATE TABLE IF NOT EXISTS personal_tag_change(sequence INTEGER PRIMARY KEY AUTOINCREMENT,track_id INTEGER NOT NULL,field TEXT NOT NULL,value INTEGER NOT NULL); INSERT INTO personal_tag_change(track_id,field,value) SELECT track_id,field,1 FROM personal_track_tag WHERE NOT EXISTS(SELECT 1 FROM workspace_state WHERE key='personal-tag-journal-seeded-v1'); INSERT OR IGNORE INTO workspace_state(key,json) VALUES('personal-tag-journal-seeded-v1','true');";
+            journal.ExecuteNonQuery();
+        }
         using(var revision=connection.CreateCommand())
         {
             revision.Transaction=transaction;

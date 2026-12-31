@@ -31,7 +31,7 @@ public sealed partial class CollaborationClient
         var localId=state.ImportedTracks.GetValueOrDefault(host+":"+source.Id);var local=localId>0?await tracks.GetByIdAsync(localId,ct):null;
         if(local!=null){var localRoot=(await roots.GetAllAsync(ct)).FirstOrDefault(r=>r.Id==local.LibraryRootId);if(localRoot==null||!File.Exists(LibraryServer.ContainedPath(localRoot.Path,local.RelativePath)))local=null;}
         var marked=typeof(CollabPersonalTags).GetProperties().Any(p=>p.PropertyType==typeof(bool?)&&p.GetValue(tags) is true)||tags.Rating is >0||tags.Genre!=null||tags.SubGenre!=null||tags.Lists?.Length>0;
-        if(local==null&&marked)
+        if(local==null&&(marked||state.OwnProfiles.Count>0))
         {
             var peer=sourcePeer??store.AvailableSessionPeers.Concat(state.Connections).FirstOrDefault(p=>p.Cached?.HostId==host&&p.Cached.Rights.Download);
             if(peer?.Cached?.HostId!=host||peer.Cached.Rights.Download!=true)throw new IOException("Zum Taggen dieses fremden Songs wird Kopierrecht für die ausgewählte Quelle benötigt.");

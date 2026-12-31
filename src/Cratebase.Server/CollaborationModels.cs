@@ -25,6 +25,14 @@ public sealed record CollabPending(Guid Id,CollabEdit Edit,string Baseline,strin
 public sealed record CollabRelaySettings(bool Enabled=false,string Address="",Guid DeviceId=default,string DeviceKey="",bool AllowHttp=false,int Workers=4);
 public sealed class CollabState
 {
+    public Dictionary<Guid,OwnProfileLink> OwnProfiles {get;set;}=[];
+    public Dictionary<Guid,Guid> OwnProfileGrants {get;set;}=[];
+    public Dictionary<string,OwnProfileFlag> OwnProfileFlags {get;set;}=[];
+    public Dictionary<string,OwnProfileFlag> OwnProfilePending {get;set;}=[];
+    public Dictionary<long,OwnProfileTrack> OwnProfileTracks {get;set;}=[];
+    public Dictionary<string,OwnProfileAlias> OwnProfileAliases {get;set;}=[];
+    public long OwnProfileJournal {get;set;}
+    public long OwnProfileRevision {get;set;}
     public string? CollectionStorageDirectory {get;set;}
     public long[] ManagedStorageTrackIds {get;set;}=[];
     public string[] ManagedStorageDirectories {get;set;}=[];

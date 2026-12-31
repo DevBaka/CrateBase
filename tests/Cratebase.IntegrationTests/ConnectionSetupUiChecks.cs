@@ -18,9 +18,15 @@ internal static class ConnectionSetupUiChecks
         T Find<T>(string name) where T:Control=>wizard.GetLogicalDescendants().OfType<T>().Single(c=>c.Name==name);
         Wait(()=>Find<Button>("PcSetupFinish").IsEnabled&&Find<TextBox>("PcSetupName").Text?.Length>0);
         Check(Find<ComboBox>("PcSetupRole").SelectedIndex==0&&Find<TextBox>("PcSetupInvitation").IsVisible&&!Find<TextBox>("PcSetupAddress").IsVisible,"Wizard defaults to using an existing reachable host without asking the client for router settings");
+        Check(Path.IsPathFullyQualified(Find<TextBox>("PcSetupCollectionPath").Text!)&&Find<Button>("PcSetupChooseStorage").IsVisible&&Find<Button>("PcSetupOwnProfile").IsVisible,"PC setup explicitly shows the per-PC Collection storage location and separate own-device/profile controls");
         Find<ComboBox>("PcSetupRole").SelectedIndex=1;Check(Find<TextBox>("PcSetupAddress").IsVisible&&!Find<TextBox>("PcSetupInvitation").IsVisible,"Host setup shows its public address and hides the unrelated invitation input");
         wizard.SetInvitation(CollabPairing.Encode(new("http://127.0.0.1:1/",new string('A',64),Encrypted:true,PcSetup:true)));
         Check(Find<ComboBox>("PcSetupRole").SelectedIndex==0&&server.Collaboration.ReadAsync().GetAwaiter().GetResult().Connections.Count==connections,"Opening a copied link selects client setup but never connects or shares files without Finish");wizard.Close();
+        var profile=new OwnProfileWindow(server);profile.Show(parent);
+        T Profile<T>(string name) where T:Control=>profile.GetLogicalDescendants().OfType<T>().Single(c=>c.Name==name);
+        Wait(()=>Profile<Button>("OwnProfileCreateCode").IsEnabled);
+        Profile<Button>("OwnProfileCreateCode").RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        Check(Profile<TextBox>("OwnProfileGeneratedCode").Text?.Length==16&&Profile<TextBox>("OwnProfileCode").IsVisible&&Profile<Button>("OwnProfilePair").IsVisible,"Desktop own-device dialog renders a one-time code and native pairing controls without a browser");profile.Close();
         var local=player.CurrentTrack??throw new Exception("Missing UI fixture song");var cache=new CollabCatalog(Guid.NewGuid(),"Remote Music","1",1,new(true,true),[new(1,null,"Remote Music",true)],OwnerName:"MrsHetzer",SourceKind:"folder");
         var stalled=new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback,0);stalled.Start();var port=((System.Net.IPEndPoint)stalled.LocalEndpoint).Port;var accepted=stalled.AcceptTcpClientAsync();
         using var client=new CollaborationClient(server.Collaboration,null!,null!,null!);
@@ -40,6 +46,9 @@ internal static class ConnectionSetupUiChecks
             Wait(()=>accepted.IsCompleted);accepted.GetAwaiter().GetResult();
             var responsive=(Task<object>)handle.Invoke(parent,[JsonSerializer.SerializeToElement(new{action="state"}),CancellationToken.None])!;Wait(()=>responsive.IsCompleted);responsive.GetAwaiter().GetResult();
             Check(true,"Current-state requests remain responsive while the remote server has not answered the download request");
+            var profileState=new CollabState();var ownFlag=new OwnProfileFlag(new(cache.HostId,local.Id),"dark",true,1);profileState.OwnProfileFlags[ownFlag.Key]=ownFlag;
+            pane.RefreshOwnProfileTags(profileState);refresh.Invoke(parent,null);
+            Check(pane.TaggingTrack.OwnTagFlags.Contains("dark"),"A synchronized own-profile mark turns the remote player projection into an own tag without confusing local and remote numeric IDs");
         }finally{panes[0]=null;pane.Dispose();stalled.Stop();if(accepted.IsCompletedSuccessfully)accepted.Result.Dispose();refresh.Invoke(parent,null);}
         bool? forcedSolo=null;var toggles=0;
         using var connectedClient=new CollaborationClient(server.Collaboration,null!,null!,null!);

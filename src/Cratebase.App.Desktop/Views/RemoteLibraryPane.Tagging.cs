@@ -34,7 +34,7 @@ public sealed partial class RemoteLibraryPane
     private async Task PrepareTagging(CollabTrack source)
     {
         taggingSource=source;tagIdentity=-Interlocked.Increment(ref nextTagIdentity);LocalCopyId=null;
-        if(taggingStore!=null)ownTags=(await taggingStore.ReadAsync(lifetime.Token)).PersonalTags.GetValueOrDefault(Collaboration.TrackIdentity(peer.Cached!.HostId,source.Id))??new();
+        if(taggingStore!=null)ownTags=Collaboration.OwnRemoteTags(await taggingStore.ReadAsync(lifetime.Token),peer.Cached!.HostId,source);
         RefreshTagProjection();
     }
     private void RefreshTagProjection()
@@ -49,6 +49,12 @@ public sealed partial class RemoteLibraryPane
             if(typeof(CollabPersonalTags).GetProperties().FirstOrDefault(p=>p.Name.Equals(field.Key,StringComparison.OrdinalIgnoreCase))?.GetValue(ownTags) is true){own.Add(field.Key);property.SetValue(projected,true);}
         }
         projected.OwnTagFlags=own;projected.PeerTagAuthors=authors;TaggingTrack=projected;tagContextChanged();
+    }
+    public void RefreshOwnProfileTags(CollabState state)
+    {
+        if(taggingSource==null||peer.Cached==null)return;
+        var next=Collaboration.OwnRemoteTags(state,peer.Cached.HostId,taggingSource);
+        if(next==ownTags)return;ownTags=next;RefreshTagProjection();
     }
     public async Task<RemoteTagResult> SetRemoteFlagAsync(string field,bool? value=null,CancellationToken ct=default)
     {

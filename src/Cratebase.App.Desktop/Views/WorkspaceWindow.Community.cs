@@ -28,6 +28,12 @@ public sealed partial class WorkspaceWindow
             var state=await store.ReadAsync();foreach(var pair in _playerFlags.Where(p=>p.Key.StartsWith("custom",StringComparison.Ordinal)))pair.Value.Content=state.CustomTagNames.GetValueOrDefault(pair.Key)??"Eigener Tag "+pair.Key[^1];foreach(var columns in _columns)foreach(var entry in columns.Where(c=>c.Key.StartsWith("custom",StringComparison.Ordinal)))if(entry.Value.Header is Button header)header.Content=state.CustomTagNames.GetValueOrDefault(entry.Key)??"Eigener Tag "+entry.Key[^1];var nodes=await _playlists.GetAllNodesAsync();
             var targets=state.Collections.Where(c=>nodes.Any(n=>n.Id==c.RootId)).ToArray();
             var all=_panes.SelectMany(p=>p.Tracks).Concat(_player.CurrentTrack==null?[]:new[]{_player.CurrentTrack}).ToArray();
+            foreach(var pane in _remotePanes) pane?.RefreshOwnProfileTags(state);
+            if(state.OwnProfiles.Count>0||state.OwnProfileGrants.Count>0)
+            {
+                var fresh=(await _tracks.GetByIdsAsync(all.Select(t=>t.Id).Distinct().ToArray())).ToDictionary(t=>t.Id);
+                foreach(var loaded in all)if(fresh.TryGetValue(loaded.Id,out var saved))foreach(var field in TrackMetadata.Fields.Where(f=>f.Kind==MetadataKind.Boolean)){var property=typeof(Track).GetProperty(field.Binding)!;property.SetValue(loaded,property.GetValue(saved));}
+            }
             var ids=all.Select(t=>t.Id).ToHashSet();
             var hashes=ids.Where(state.FileHashes.ContainsKey).Select(id=>state.FileHashes[id]).ToHashSet();
             foreach(var file in state.SharedFiles.Where(p=>hashes.Contains(p.Key[(p.Key.LastIndexOf(':')+1)..])))ids.Add(file.Value);
@@ -63,7 +69,7 @@ public sealed partial class WorkspaceWindow
                 void Include(object tags,string author){foreach(var field in TrackMetadata.Fields.Where(f=>f.Kind==MetadataKind.Boolean)){var prop=tags.GetType().GetProperty(field.Key=="club"?"Club":field.Binding);if(prop?.GetValue(tags) is true){if(!peerFlags.TryGetValue(field.Key,out var authors))peerFlags[field.Key]=authors=[];authors.Add(author);}}}
                 var equivalents=new HashSet<long>{track.Id};
                 if(state.FileHashes.TryGetValue(track.Id,out var hash))foreach(var copy in state.SharedFiles.Where(p=>p.Key.EndsWith(":"+hash,StringComparison.Ordinal)))equivalents.Add(copy.Value);
-                foreach(var review in state.SharedReviews.Where(r=>equivalents.Contains(r.TrackId)&&r.AuthorId!=state.HostId))
+                foreach(var review in state.SharedReviews.Where(r=>equivalents.Contains(r.TrackId)&&r.AuthorId!=state.HostId&&!state.OwnProfileGrants.ContainsKey(r.AuthorId)))
                 {Include(review.Tags,review.Author);if(review.Tags.Trash==true)trash.Add(review.Author);if(review.Tags.Banger==true)banger.Add(review.Author);}
                 foreach(var identity in equivalents.SelectMany(id=>imported.GetValueOrDefault(id)??[]).Distinct())
                 {

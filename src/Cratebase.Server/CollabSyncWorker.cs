@@ -2,11 +2,21 @@ using System.Collections.Concurrent;
 using Cratebase.Core.Abstractions;
 namespace Cratebase.Server;
 
-public sealed class CollabSyncWorker(Collaboration store,ITrackRepository tracks,ILibraryRootRepository roots,IPlaylistRepository playlists):IAsyncDisposable
+public sealed class CollabSyncWorker(Collaboration store,ITrackRepository tracks,ILibraryRootRepository roots,IPlaylistRepository playlists,Action? changed=null):IAsyncDisposable
 {
-    private readonly CancellationTokenSource stop=new();private Task? loop,sourcesLoop;
+    private readonly CancellationTokenSource stop=new();private Task? loop,sourcesLoop,profileLoop;
     public ConcurrentDictionary<Guid,string> Status {get;}=new();
-    public void Start(){loop??=Task.Run(Run);sourcesLoop??=Task.Run(RefreshSources);}
+    public void Start(){loop??=Task.Run(Run);sourcesLoop??=Task.Run(RefreshSources);profileLoop??=Task.Run(SyncProfile);}
+    private async Task SyncProfile()
+    {
+        while(!stop.IsCancellationRequested)
+        {
+            try{var before=await store.ReadAsync(stop.Token);if(before.OwnProfiles.Count>0){using var deadline=CancellationTokenSource.CreateLinkedTokenSource(stop.Token);deadline.CancelAfter(TimeSpan.FromSeconds(25));var cursor=before.OwnProfiles.Values.Sum(p=>p.Cursor);await store.SynchronizeOwnProfileAsync(deadline.Token);if((await store.ReadAsync(stop.Token)).OwnProfiles.Values.Sum(p=>p.Cursor)!=cursor)changed?.Invoke();}}
+            catch(OperationCanceledException) when(stop.IsCancellationRequested){break;}
+            catch(Exception){}
+            try{await Task.Delay(5000,stop.Token);}catch(OperationCanceledException){break;}
+        }
+    }
     private async Task RefreshSources()
     {
         using var client=new CollaborationClient(store,tracks,roots,playlists);
@@ -45,5 +55,5 @@ public sealed class CollabSyncWorker(Collaboration store,ITrackRepository tracks
             catch(Exception){try{await Task.Delay(10000,stop.Token);}catch(OperationCanceledException){break;}}
         }
     }
-    public async ValueTask DisposeAsync(){stop.Cancel();if(loop!=null)await loop;if(sourcesLoop!=null)await sourcesLoop;stop.Dispose();}
+    public async ValueTask DisposeAsync(){stop.Cancel();if(loop!=null)await loop;if(sourcesLoop!=null)await sourcesLoop;if(profileLoop!=null)await profileLoop;stop.Dispose();}
 }

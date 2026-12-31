@@ -92,7 +92,10 @@ public sealed partial class Collaboration(IWorkspaceStateStore state,ITrackRepos
         var grant=current.Grants.FirstOrDefault(g=>g.ExpiresUtc>DateTime.UtcNow&&CryptographicOperations.FixedTimeEquals(digest,Encoding.ASCII.GetBytes(g.KeyHash)));
         if(secret.Length!=64||grant==null){context.Response.StatusCode=401;return;}
         if(grant.TransportKey!=null&&!context.Items.ContainsKey("collab-sealed")){context.Response.StatusCode=403;return;}
-        var scope=await AccessScopeAsync(grant,ct);var route=context.Request.Path.Value??"";
+        var route=context.Request.Path.Value??"";
+        if(route is "/api/collab/v1/own-profile/pair" or "/api/collab/v1/own-profile/sync" or "/api/collab/v1/own-profile/labels" or "/api/collab/v1/own-profile/disconnect" or "/api/collab/v1/own-profile/resolve"){await HandleOwnProfileAsync(context,grant,changed);return;}
+        if(current.OwnProfileGrants.ContainsKey(grant.Id))throw new UnauthorizedAccessException();
+        var scope=await AccessScopeAsync(grant,ct);
         if(HttpMethods.IsGet(context.Request.Method)&&route=="/api/collab/v1/automix-wave"){await HandleMixWaveAsync(context,grant,scope);return;}
         if(HttpMethods.IsGet(context.Request.Method)&&route=="/api/collab/v1/room-radio-clock"){await HandleRadioClockAsync(context,grant);return;}
         if(HttpMethods.IsGet(context.Request.Method)&&route.StartsWith("/api/collab/v1/room-radio/",StringComparison.Ordinal)){await HandleRadioAsync(context,grant,cache,settings,route["/api/collab/v1/room-radio/".Length..]);return;}

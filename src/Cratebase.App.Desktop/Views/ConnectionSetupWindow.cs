@@ -24,6 +24,8 @@ public sealed class ConnectionSetupWindow:Window
     private readonly Button test=new(){Content="Verbindung testen",Name="PcSetupTest"};
     private readonly Button finish=new(){Content="Verbinden und ausgewählte Quellen teilen",Name="PcSetupFinish"};
     private readonly TextBlock indexStatus=new(){Name="PcSetupIndexStatus",TextWrapping=TextWrapping.Wrap};
+    private readonly TextBox collectionPath=new(){Name="PcSetupCollectionPath"};
+    private readonly Button ownProfile=new(){Name="PcSetupOwnProfile",Content="Eigene Geräte · persönliche Tags synchronisieren …"};
     private readonly Avalonia.Threading.DispatcherTimer indexTimer=new(){Interval=TimeSpan.FromSeconds(1)};
     private bool busy,closed;
     public ConnectionSetupWindow(LibraryServer server,string? publicAddress=null,Action<ServerSettings>? hostSaved=null,Func<Task>? changed=null)
@@ -31,6 +33,7 @@ public sealed class ConnectionSetupWindow:Window
         this.server=server;this.hostSaved=hostSaved??(_=>{});Title="Cratebase · Zwei PCs verbinden";Width=800;Height=800;MinWidth=650;MinHeight=540;WindowStartupLocation=WindowStartupLocation.CenterOwner;
         var form=new StackPanel{Spacing=10,Margin=new Thickness(20)};
         form.Children.Add(new TextBlock{Text="PCs verbinden",FontSize=26,FontWeight=FontWeight.Bold});
+        ownProfile.Click+=(_,_)=>new OwnProfileWindow(server).Show(this);form.Children.Add(ownProfile);
         form.Children.Add(new TextBlock{Text="1 · Verbindungsweg und eigener Anzeigename",FontSize=16,FontWeight=FontWeight.SemiBold});form.Children.Add(role);form.Children.Add(name);form.Children.Add(help);form.Children.Add(address);form.Children.Add(invitation);
         form.Children.Add(new TextBlock{Text="2 · Meine Musik für die Verbindung freigeben",FontSize=16,FontWeight=FontWeight.SemiBold});
         form.Children.Add(new TextBlock{Text="Nur angehakte Ordner und Collections werden freigegeben. Musikordner werden direkt gestreamt und mit ihrer Ordnerstruktur angezeigt; nicht automatisch komplett kopiert. Die Shared Collection wird über die bestehende Collection-Synchronisierung verbunden.",TextWrapping=TextWrapping.Wrap});
@@ -41,21 +44,29 @@ public sealed class ConnectionSetupWindow:Window
         });form.Children.Add(add);
         var pauseIndex=new Button{Content="Hintergrundindex pausieren",Name="PcSetupPauseIndex"};pauseIndex.Click+=(_,_)=>server.PausePcFolderIndexes();form.Children.Add(indexStatus);form.Children.Add(pauseIndex);
         indexTimer.Tick+=(_,_)=>indexStatus.Text=string.Join("\n",server.PcFolderIndexes.Select(s=>$"{s.Path}: {s.Stage} · {s.Progress.FilesSeen:N0} geprüft · {s.Progress.FilesAdded:N0} neu · {s.Progress.FilesUnchanged:N0} unverändert"+(s.Error==null?"":" · "+s.Error)));
-        var actions=new WrapPanel();actions.Children.Add(test);actions.Children.Add(finish);form.Children.Add(new TextBlock{Text="3 · Prüfen und verbinden",FontSize=16,FontWeight=FontWeight.SemiBold});form.Children.Add(actions);form.Children.Add(status);form.Children.Add(output);
+        form.Children.Add(new TextBlock{Text="3 · Collection-Dateien auf diesem PC speichern",FontSize=16,FontWeight=FontWeight.SemiBold});form.Children.Add(collectionPath);
+        form.Children.Add(new TextBlock{Text="Ziel für gezielt übernommene/getaggte Songs. Ordnerfreigaben werden nicht vollständig heruntergeladen. Bei Änderung werden bereits verwaltete Collection-Dateien mit ihren Zuordnungen verschoben; Original-Musikordner bleiben erhalten.",TextWrapping=TextWrapping.Wrap});
+        var chooseStorage=new Button{Content="Collection-Speicherort auswählen …",Name="PcSetupChooseStorage"};chooseStorage.Click+=async(_,_)=>{var chosen=await StorageProvider.OpenFolderPickerAsync(new(){Title="Collection-Dateispeicher auf diesem PC",AllowMultiple=false});if(chosen.Count>0)collectionPath.Text=chosen[0].Path.LocalPath;};form.Children.Add(chooseStorage);
+        var actions=new WrapPanel();actions.Children.Add(test);actions.Children.Add(finish);form.Children.Add(new TextBlock{Text="4 · Prüfen und verbinden",FontSize=16,FontWeight=FontWeight.SemiBold});form.Children.Add(actions);form.Children.Add(status);form.Children.Add(output);
         var copy=new Button{Content="Freigabelink kopieren",Name="PcSetupCopy",IsVisible=false};copy.Click+=async(_,_)=>{if(Clipboard!=null)await Clipboard.SetTextAsync(output.Text??"");};form.Children.Add(copy);Content=new ScrollViewer{Content=form};
         address.Text=string.IsNullOrWhiteSpace(publicAddress)?"http://mein-host:5874/":publicAddress;
         role.SelectionChanged+=(_,_)=>Mode();Mode();
         test.Click+=async(_,_)=>await Work(async()=>{
             if(role.SelectedIndex==1){LibraryServer.NormalizePcAddress(address.Text??"");status.Text="Adresse ist gültig. Zum Aktivieren „Host einrichten & Freigabelink erstellen“ wählen. Die Router-Portfreigabe bleibt beim Host; der andere PC benötigt keine.";return;}
             status.Text="Host und Einladung werden geprüft …";var catalog=await server.TestPcInvitationAsync(invitation.Text??"",lifetime.Token);status.Text=$"Host erreichbar: {catalog.OwnerName??catalog.Name} · {catalog.Nodes.Length} Ordner/Playlists · "+(catalog.Rights.Stream?"Streamen erlaubt":"Kein Streaming-Recht");
+            if(OwnProfileWindow.NamesSuggestOwnDevice(name.Text??"",catalog.OwnerName??""))ownProfile.Content="Ähnlicher Name erkannt · Meine eigenen Tags koppeln …";
         });
         finish.Click+=async(_,_)=>await Work(async()=>{
+            var store=server.Collaboration??throw new InvalidOperationException("Lokaler Client nicht bereit.");var saved=await store.ReadAsync(lifetime.Token);var destination=collectionPath.Text??"";
+            if(!Path.IsPathFullyQualified(destination))throw new ArgumentException("Bitte einen absoluten Collection-Speicherort auswählen.");
+            var active=saved.CollectionStorageDirectory??Collaboration.DefaultCollectionDirectory("");
+            if(!Path.TrimEndingDirectorySeparator(Path.GetFullPath(active)).Equals(Path.TrimEndingDirectorySeparator(Path.GetFullPath(destination)),StringComparison.OrdinalIgnoreCase)){status.Text="Collection-Dateispeicher wird vorbereitet/verschoben …";await store.MoveStorageAsync(destination,ct:lifetime.Token);}
             var chosen=selections.Where(p=>p.Value.IsChecked==true).Select(p=>p.Key).ToArray();status.Text=role.SelectedIndex==1?"Host und ausgewählte Freigaben werden eingerichtet …":"Verbinde Host, Rückkanal und ausgewählte Quellen …";
-            var result=role.SelectedIndex==1?await server.CreatePcHostAsync(address.Text??"",name.Text??"",chosen,lifetime.Token):await server.JoinPcHostAsync(invitation.Text??"",name.Text??"",chosen,lifetime.Token);
+            var result=role.SelectedIndex==1?await server.CreatePcHostAsync(address.Text??"",name.Text??"",chosen,lifetime.Token):await server.JoinPcHostAsync(invitation.Text??"",name.Text??"",chosen,lifetime.Token,collectionDirectory:destination);
             if(result.HostSettings!=null)this.hostSaved(result.HostSettings);status.Text=result.Message;output.Text=result.Invitation;output.IsVisible=copy.IsVisible=result.Invitation!=null;
             if(changed!=null)await changed();
         });
-        Opened+=async(_,_)=>{indexTimer.Start();await Work(async()=>{if(server.Collaboration is {} store){await store.InitializeIdentityAsync(lifetime.Token);name.Text=store.ParticipantName;}await LoadChoices();});};
+        Opened+=async(_,_)=>{indexTimer.Start();await Work(async()=>{await server.EnsureNativeClientAsync(lifetime.Token);if(server.Collaboration is {} store){await store.InitializeIdentityAsync(lifetime.Token);name.Text=store.ParticipantName;var state=await store.ReadAsync(lifetime.Token);collectionPath.Text=state.CollectionStorageDirectory??Collaboration.DefaultCollectionDirectory("");if(state.Connections.Any(p=>p.Cached!=null&&OwnProfileWindow.NamesSuggestOwnDevice(store.ParticipantName,p.Cached.OwnerName??"")))ownProfile.Content="Ähnlicher Name erkannt · Meine eigenen Tags koppeln …";}await LoadChoices();});};
         Closed+=(_,_)=>{closed=true;indexTimer.Stop();lifetime.Cancel();};
     }
     public void SetInvitation(string link){invitation.Text=link;role.SelectedIndex=0;}
