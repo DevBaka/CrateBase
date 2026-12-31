@@ -60,6 +60,10 @@ public sealed partial class Collaboration
     internal async Task RestoreSelectedSessionSources(CollabConnection peer,CancellationToken ct)
     {
         var root=await LocalSessionRootAsync(peer,ct);
+        await RestoreSelectedSessionSourcesForRoot(root,ct);
+    }
+    internal async Task RestoreSelectedSessionSourcesForRoot(long root,CancellationToken ct)
+    {
         await sessionPublicationGate.WaitAsync(ct);
         try
         {

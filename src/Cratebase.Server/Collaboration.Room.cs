@@ -14,6 +14,7 @@ public sealed partial class Collaboration
     private sealed class Room
     {
         public ObservedTransition? LastTransition;
+        public Task<PreparedSessionResume>? ResumeTask;public CancellationTokenSource? ResumeCancel;
         public bool ResumeChecked;public DateTime ResumeSavedUtc;public RoomBeatAnchor? BeatAnchor;public string? MixError;public string MixStyle="off";public RoomMixMarkers? Markers;public long MixNext;public string? MixKey;public Task<RoomMixResult>? MixJob;public CancellationTokenSource? MixCancel;public bool MixActive;
         public Guid? ContinuityEntry;public Guid? MixSelectionEntry;public readonly List<Track> RejectedMixTracks=[];public string? MixSelectionNote;public DateTime MixStartedUtc;public string? PendingPreviewKey;
         public Guid AudioSessionId=Guid.NewGuid();public double AudioOffsetMs;
@@ -91,7 +92,8 @@ public sealed partial class Collaboration
         try
         {
             var current=await ReadAsync(ct);if(RoomGrant(current,grant.Id)==null){context.Response.StatusCode=401;return;}
-            var room=rooms.GetOrAdd(grant.RootId,_=>new());await RestoreRoomResume(grant.RootId,room,grant,ct);if(room.Revision==1&&room.Queue.Count==0){var savedMode=await state.ReadAsync("room-playback-mode:"+grant.RootId,ct);if(savedMode is "off" or "order" or "shuffle" or "dj")room.Mode=savedMode;var savedStyle=await state.ReadAsync("room-automix-style:"+grant.RootId,ct);if(savedStyle is "off" or "short" or "smooth" or "genre")room.MixStyle=savedStyle;var savedDj=await state.ReadAsync("room-dj-settings:"+grant.RootId,ct);if(savedDj!=null){try{var config=JsonSerializer.Deserialize<LiveDjSettings>(savedDj);config?.Validate();room.DjSettings=config??new();}catch(Exception ex) when(ex is JsonException or ArgumentException){room.DjSettings=new();}}}var now=DateTime.UtcNow;
+            var room=rooms.GetOrAdd(grant.RootId,_=>new());if(command?.Action is "play" or "clear"){CancelSessionResume(room);room.ResumeChecked=true;}
+            else try{await RestoreRoomResume(grant.RootId,room,grant,ct);}catch(SessionResumePendingException ex){await context.Response.WriteAsJsonAsync(new CollabRoomState(room.Revision,[], -1,false,0,DateTime.UtcNow,"Wiederverbinden",null,MixStatus:ex.Message,RootId:grant.RootId),ct);return;}if(room.Revision==1&&room.Queue.Count==0){var savedMode=await state.ReadAsync("room-playback-mode:"+grant.RootId,ct);if(savedMode is "off" or "order" or "shuffle" or "dj")room.Mode=savedMode;var savedStyle=await state.ReadAsync("room-automix-style:"+grant.RootId,ct);if(savedStyle is "off" or "short" or "smooth" or "genre")room.MixStyle=savedStyle;var savedDj=await state.ReadAsync("room-dj-settings:"+grant.RootId,ct);if(savedDj!=null){try{var config=JsonSerializer.Deserialize<LiveDjSettings>(savedDj);config?.Validate();room.DjSettings=config??new();}catch(Exception ex) when(ex is JsonException or ArgumentException){room.DjSettings=new();}}}var now=DateTime.UtcNow;
             Track? track=null;
             async Task<Track?> CurrentTrack()
             {

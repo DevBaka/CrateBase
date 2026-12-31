@@ -156,6 +156,52 @@ internal static class SessionSourcesChecks
         await host.Store.RevokeAsync(invite.Id);Check((await web.GetAsync(route+"api/collab/v1/catalog")).StatusCode==HttpStatusCode.ServiceUnavailable,"Revoking the invitation immediately removes its reverse relay registration");
         Console.WriteLine("PASS: two-PC wizard, host-only reachability, bidirectional folders/audio, playlist hierarchy, real actor names, presence and revocation");
     }
+    public static async Task RunSessionResumeAsync()
+    {
+        await using var host=await Fixture.Create();await using var guest=await Fixture.Create();
+        var group=await host.Store.CreateAsync("Shared Collection");await host.Store.EnableSharedAsync(group.RootId,Path.Combine(host.Directory,"collection"));
+        var folder=Path.Combine(guest.Directory,"Music");Directory.CreateDirectory(folder);var id=await AddTone(guest,folder,"Remote resume fixture",220,120);
+        var next=await AddTone(guest,folder,"Remote continuation fixture",330,120);
+        var setup=await host.Server.CreatePcHostAsync(host.Address.ToString(),"Host",["personal"]);
+        var joined=await guest.Server.JoinPcHostAsync(setup.Invitation!,"Laptop",[(await guest.Server.PcShareChoicesAsync()).Single(c=>c.Target.Path==folder).Key],collectionDirectory:Path.Combine(guest.Directory,"collection"));
+        using(var client=new CollaborationClient(guest.Store,guest.Tracks,guest.Roots,guest.Lists))await client.RefreshSessionSourcesNowAsync(joined.Peer!);
+        await host.Server.SetListeningModeAsync(true,true,selectedRoot:group.RootId);
+        var source=host.Store.AvailableSessionPeers.Single(p=>p.Cached?.SourcePathLabel==folder);
+        await host.Server.PlayRemoteSourceAsync(source,id,source.Cached!.RootId,"",0);
+        await host.Server.ReadListeningRoomAsync(group.RootId,new("seek",0,Guid.NewGuid(),PositionMs:7000));
+        var before=await host.Server.ReadListeningRoomAsync(group.RootId);
+        Check(before.Playing&&before.Track?.Title=="Remote resume fixture","The host initially plays an authorized remote session-cache track");
+        await guest.Server.StopAsync();await host.RestartAsync();await host.Server.RestoreDesktopSessionAsync();
+        var pending=await host.Server.ReadListeningRoomAsync(group.RootId);
+        Check(pending.Track==null&&pending.MixStatus?.Contains("wieder verbunden")==true,"An offline source leaves a reconnecting room rather than destroying its resume queue");
+        await host.RestartAsync(); // Even a second shutdown while waiting must preserve the first saved queue.
+        await host.Server.RestoreDesktopSessionAsync();await guest.RestartAsync();await guest.Server.RestoreDesktopSessionAsync();
+        host.Server.StartPeerSynchronization();guest.Server.StartPeerSynchronization();
+        async Task<CollabRoomState> WaitTrack(string title)
+        {
+            var until=DateTime.UtcNow.AddSeconds(50);
+            while(true){var state=await host.Server.ReadListeningRoomAsync(group.RootId);if(state.Track?.Title==title)return state;if(DateTime.UtcNow>until)throw new TimeoutException("Automatic session resume: "+state.MixStatus);await Task.Delay(250);}
+        }
+        var restored=await WaitTrack("Remote resume fixture");
+        Check(restored.Playing&&restored.PositionMs>=7000&&restored.PositionMs<15000&&restored.Queue[restored.Index].Id==before.Queue[before.Index].Id,"A later-online PC is reconnected by the real background workers; the same queue entry resumes without counting offline time");
+        var sessionRoom=((System.Collections.IDictionary)typeof(Collaboration).GetField("rooms",System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic)!.GetValue(host.Store)!)[group.RootId]!;
+        var origin=sessionRoom.GetType().GetField("Source")!.GetValue(sessionRoom)!;
+        Check(origin.GetType().GetField("SessionSourceId")!.GetValue(origin)!=null,"Automatic continuation retains the remote source, offset and source identity after restart");
+        await host.Server.ReadListeningRoomAsync(group.RootId,new("pause",0,Guid.NewGuid()));await host.RestartAsync();await host.Server.RestoreDesktopSessionAsync();host.Server.StartPeerSynchronization();
+        restored=await WaitTrack("Remote resume fixture");Check(!restored.Playing,"A deliberately paused shared room remains paused after reconnecting");
+        await guest.Server.StopAsync();await host.RestartAsync();await host.Server.RestoreDesktopSessionAsync();
+        await host.Server.ReadListeningRoomAsync(group.RootId,new("clear",0,Guid.NewGuid()));await host.RestartAsync();
+        Check((await host.Server.ReadListeningRoomAsync(group.RootId)).Track==null,"An explicit clear while the former source is offline stays cleared after restart");
+        var ownFolder=Path.Combine(host.Directory,"Own Music");Directory.CreateDirectory(ownFolder);var ownId=await AddTone(host,ownFolder,"Own session resume",440,120);
+        await host.Store.PublishLocalSessionSourcesAsync(group.RootId,new(host.Address.Port,[host.Address.ToString()]),ownFolder);
+        await guest.RestartAsync();await guest.Server.RestoreDesktopSessionAsync();
+        using(var client=new CollaborationClient(guest.Store,guest.Tracks,guest.Roots,guest.Lists))await client.RefreshSessionSourcesNowAsync((await guest.Store.ReadAsync()).Connections.Single(p=>p.Id==joined.Peer!.Id));
+        var ownOffer=guest.Store.AvailableSessionPeers.Single(p=>p.Cached?.SourcePathLabel==ownFolder);
+        await guest.Server.PlayRemoteSourceAsync(ownOffer,ownId,ownOffer.Cached!.RootId,"",0);
+        await host.RestartAsync();await host.Server.RestoreDesktopSessionAsync();
+        restored=await WaitTrack("Own session resume");
+        Check(restored.Playing&&restored.Track?.Id==ownId,"The host restores its own session-shared original directly after its temporary sharing credential was replaced");
+    }
     public static async Task RunReconnectLimitsAsync()
     {
         await using var host=await Fixture.Create();await using var guest=await Fixture.Create();

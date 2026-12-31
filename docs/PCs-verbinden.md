@@ -163,6 +163,15 @@ weiter, ihn zu erreichen; ein neuer Einladungslink ist nicht nötig. Bewusst
 gewähltes Solo bleibt Solo. Ein widerrufener oder abgelaufener Zugang muss erneut
 freigegeben werden.
 
+Auch die Wiedergabe aus einer temporären Session-Quelle behält ihre Quellidentität,
+Queue-Einträge und Position. Flüchtige Session-Zugänge werden beim Neustart nicht
+blind wiederverwendet: Die Quelle muss erneut gültig freigegeben und erreichbar
+sein. Kommt ihr PC später online, bleibt die gespeicherte Wiedergabe bis dahin
+erhalten und wird danach automatisch fortgesetzt. Die Vorbereitung läuft ohne
+die gemeinsame Wiedergabesperre. Pause bleibt Pause; eine geleerte Warteschlange
+bleibt leer. Bereits von einer älteren Version verlorene Wiedergabeinformationen
+lassen sich nicht nachträglich aus einer leeren gespeicherten Session herstellen.
+
 Unter **PCs verbinden → Datenverbrauch** lassen sich Upload und Download für
 Hintergrunddaten getrennt speichern. Standard sind 64 KiB/s Upload und 128 KiB/s
 Download, Minimum jeweils 16 KiB/s. Gleichzeitige Hintergrundübertragungen teilen

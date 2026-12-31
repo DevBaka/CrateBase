@@ -83,13 +83,14 @@ internal static class SharedDesktopAudioChecks
         var owner=await host.Server.ReadListeningRoomAsync(group.RootId);
         var room=((System.Collections.IDictionary)typeof(Collaboration).GetField("rooms",BindingFlags.Instance|BindingFlags.NonPublic)!.GetValue(store)!)[group.RootId]!;
         void Set(string name,object value)=>room.GetType().GetField(name)!.SetValue(room,value);
-        var mix=new RoomMixInfo(new string('B',64),nextId,new(4000,7000,10000,0),1,"genre","Synthetic decoder handoff",id,BpmA:120,BpmB:120,BeatSyncVerified:true);
+        var mixStart=(int)Math.Max(4000,Math.Ceiling(owner.PositionMs+4000));
+        var mix=new RoomMixInfo(new string('B',64),nextId,new(mixStart,mixStart+3000,mixStart+6000,0),1,"genre","Synthetic decoder handoff",id,BpmA:120,BpmB:120,BeatSyncVerified:true);
         Set("MixStyle","genre");Set("MixNext",nextId);Set("MixKey",mix.Key);Set("MixActive",true);Set("ContinuityEntry",owner.Queue[owner.Index].Id);
         Set("MixJob",Task.FromResult(new RoomMixResult(mix,path,[[.2f,.3f,.4f]],[[.3f,.4f,.5f]],60000,60000)));
         var warmEnd=DateTime.UtcNow.AddSeconds(12);
         while((await guest.Server.ReadListeningRoomAsync(localRoot)).NextTrack==null){if(DateTime.UtcNow>warmEnd)throw new TimeoutException("Incoming prefetch");await Task.Delay(100);}
         owner=await host.Server.ReadListeningRoomAsync(group.RootId);
-        await host.Server.ReadListeningRoomAsync(group.RootId,new("seek",owner.Revision,Guid.NewGuid(),PositionMs:7000));
+        await host.Server.ReadListeningRoomAsync(group.RootId,new("seek",owner.Revision,Guid.NewGuid(),PositionMs:mixStart+3000));
         await Task.Delay(1200);Interlocked.Exchange(ref guest.MaxAudioGap,0);before=Interlocked.Read(ref guest.Frames);
         await Wait(()=>guest.Player.CurrentTrack?.Title=="After synthetic mix");await Task.Delay(1500);
         var gapMs=Interlocked.Read(ref guest.MaxAudioGap)*1000d/Stopwatch.Frequency;

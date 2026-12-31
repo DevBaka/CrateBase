@@ -10,6 +10,7 @@ using Cratebase.Scanning;
 using Cratebase.Tagging;
 if(args.Contains("--own-profile-checks")){await SessionSourcesChecks.RunOwnProfileAsync();return;}
 if(args.Contains("--reconnect-limits-checks")){await SessionSourcesChecks.RunReconnectLimitsAsync();return;}
+if(args.Contains("--session-resume-checks")){await SessionSourcesChecks.RunSessionResumeAsync();return;}
 if(args.Contains("--remote-transition-checks")){await SessionSourcesChecks.RunRemoteTransitionAsync();return;}
 if(args.Contains("--shared-desktop-audio-checks")){SharedDesktopAudioChecks.Run();return;}
 if(args.Contains("--remote-playback-checks")){await SessionSourcesChecks.RunRemotePlaybackAsync();return;}

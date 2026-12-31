@@ -9,9 +9,9 @@ public sealed partial class Collaboration
     internal async Task StopRoomsAsync()
     {
         await StopDiscoveryAsync();
-        foreach(var root in localSessionSources.Keys)await RemoveLocalSessionSourcesAsync(root,forgetSelection:false);
         Task[] pending;
-        await roomGate.WaitAsync();try{foreach(var pair in rooms)await SaveRoomResume(pair.Key,pair.Value,true);foreach(var archive in archives.Values)archive.Cancel.Cancel();foreach(var job in linkJobs.Values)job.Cancel.Cancel();foreach(var room in rooms.Values){room.Source?.ShuffleCancel?.Cancel();room.MixCancel?.Cancel();room.AdvisorCancel?.Cancel();}pending=rooms.Values.Where(r=>r.MixJob!=null).Select(r=>(Task)r.MixJob!).Concat(linkJobs.Values.Where(j=>j.Task!=null).Select(j=>j.Task!)).Concat(archives.Values.Where(j=>j.Task!=null).Select(j=>j.Task!)).ToArray();rooms.Clear();roomSources.Clear();}finally{roomGate.Release();}
+        await roomGate.WaitAsync();try{foreach(var pair in rooms)await SaveRoomResume(pair.Key,pair.Value,true);foreach(var archive in archives.Values)archive.Cancel.Cancel();foreach(var job in linkJobs.Values)job.Cancel.Cancel();foreach(var room in rooms.Values){CancelSessionResume(room);room.Source?.ShuffleCancel?.Cancel();room.MixCancel?.Cancel();room.AdvisorCancel?.Cancel();}pending=rooms.Values.Where(r=>r.MixJob!=null).Select(r=>(Task)r.MixJob!).Concat(linkJobs.Values.Where(j=>j.Task!=null).Select(j=>j.Task!)).Concat(archives.Values.Where(j=>j.Task!=null).Select(j=>j.Task!)).ToArray();rooms.Clear();roomSources.Clear();}finally{roomGate.Release();}
+        foreach(var root in localSessionSources.Keys)await RemoveLocalSessionSourcesAsync(root,forgetSelection:false);
         try{await Task.WhenAll(pending).WaitAsync(TimeSpan.FromSeconds(5));}catch(Exception ex) when(ex is OperationCanceledException or TimeoutException or IOException or ArgumentException){}
         sessionSources.Clear();SessionPeers.Clear();sessionAliases.Clear();sessionTrackGrants.Clear();
     }

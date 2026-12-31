@@ -109,7 +109,7 @@ internal static class CollabWebChecks
             await using var restarted=new LibraryServer(tracks,roots,lists,query,actions,favorites,Path.Combine(dir,"streams"),new LibraryRevision(factory),playback:hostAudio,collaborationState:state);
             await restarted.StartAsync(settings);using var resumed=Client();await Login(resumed,key);
             var after=await resumed.GetFromJsonAsync<CollabRoomState>("/web/api/room");
-            Check(after!.Track?.Id==id&&!after.Playing&&Math.Abs(after.PositionMs-2000)<20&&after.PlaybackMode=="shuffle","Server restart restores paused native track, source position and playback mode");
+            Check(after!.Track?.Id==id&&!after.Playing&&Math.Abs(after.PositionMs-before!.PositionMs)<20&&after.PlaybackMode=="shuffle","Server restart restores paused native track, source position and playback mode");
             Check(after.Queue.Select(e=>e.Id).SequenceEqual(before!.Queue.Select(e=>e.Id))&&after.HistorySessionId==before.HistorySessionId,"Restart preserves queue identity and listening history");
             var restoredSources=typeof(Collaboration).GetField("roomSources",System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic)!.GetValue(restarted.Collaboration!)!;
             Check(Convert.ToInt32(restoredSources.GetType().GetProperty("Count")!.GetValue(restoredSources))<=after.Queue.Length,"Restoring a legacy session drops more than 2048 obsolete listening capabilities instead of restoring an already-full limit");
