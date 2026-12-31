@@ -1,4 +1,4 @@
-﻿using System.Security.Cryptography;
+using System.Security.Cryptography;
 using Cratebase.Core.Models;
 using Cratebase.Import;
 namespace Cratebase.Server;
@@ -16,7 +16,7 @@ public sealed partial class Collaboration
         return safe[..Math.Min(safe.Length,100)];
     }
     public static string DefaultCollectionDirectory(string name)
-    {var music=Environment.GetFolderPath(Environment.SpecialFolder.MyMusic);if(string.IsNullOrWhiteSpace(music))music=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),"Music");return Path.Combine(music,"Cratebase Collection");}
+    {var music=Environment.GetFolderPath(Environment.SpecialFolder.MyMusic);if(string.IsNullOrWhiteSpace(music))music=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),"Music");return Path.Combine(music,"Cratebase");}
     public async Task<CollabCollection> EnableSharedAsync(long root,string? directory=null,Guid? sharedId=null,string? name=null,CancellationToken ct=default)
     {
         var node=(await playlists.GetAllNodesAsync(ct)).FirstOrDefault(n=>n.Id==root)??throw new KeyNotFoundException("Collection fehlt.");
@@ -60,13 +60,14 @@ public sealed partial class Collaboration
                 if(knownRoot!=null&&Path.GetFullPath(knownRoot.Path).Equals(Path.GetFullPath(directory),StringComparison.OrdinalIgnoreCase)&&File.Exists(LibraryServer.ContainedPath(knownRoot.Path,existing.RelativePath)))
                 {await tracks.SetContentHashAsync([source.Id,known],hash,ct);await playlists.AddTracksAsync(await SharedInboxAsync(collection.RootId,ct),[known],ct);return existing;}
             }
-            var targetFolder=directory;Directory.CreateDirectory(targetFolder);
-            var extension=Path.GetExtension(original).ToLowerInvariant();var filename=SafeName(source.DisplayArtist+" - "+source.DisplayTitle)+" ["+hash[..12]+"]"+extension;
-            var destination=LibraryServer.ContainedPath(targetFolder,filename);
-            if(File.Exists(destination)&&!string.Equals(destination,original,StringComparison.OrdinalIgnoreCase))
+            var extension=CollectionFileLayout.Extension(original,Path.GetExtension(original));var collision=1;
+            var destination=LibraryServer.ContainedPath(directory,CollectionFileLayout.Relative(directory,source,extension,collision));
+            while(File.Exists(destination)&&!string.Equals(destination,original,StringComparison.OrdinalIgnoreCase))
             {
-                await using var check=File.OpenRead(destination);if(Convert.ToHexString(await SHA256.HashDataAsync(check,ct))!=hash)destination=Path.Combine(targetFolder,Guid.NewGuid().ToString("N")+extension);
+                await using var check=File.OpenRead(destination);if(Convert.ToHexString(await SHA256.HashDataAsync(check,ct))==hash)break;
+                destination=LibraryServer.ContainedPath(directory,CollectionFileLayout.Relative(directory,source,extension,++collision));
             }
+            var targetFolder=Path.GetDirectoryName(destination)!;Directory.CreateDirectory(targetFolder);
             if(!File.Exists(destination))
             {
                 var temporary=Path.Combine(targetFolder,".cratebase-"+Guid.NewGuid().ToString("N")+".part");
@@ -91,6 +92,7 @@ public sealed partial class Collaboration
     }
     public async Task NormalizeSharedAsync(CancellationToken ct=default)
     {
+        await CanonicalStorageAsync(ct);
         var state=await ReadAsync(ct);
         var localRoots=(await roots.GetAllAsync(ct)).ToDictionary(r=>r.Id);var errors=new List<string>();
         foreach(var collection in state.Collections.Where(c=>c.Shared))
@@ -101,7 +103,7 @@ public sealed partial class Collaboration
                 for(var offset=0;;offset+=200)
                 {
                     var page=await tracks.SearchAsync(null,[node.Id],true,200,offset,ct);if(page.Count==0)break;
-                    foreach(var track in page.Where(t=>!state.FileHashes.TryGetValue(t.Id,out var hash)||state.SharedFiles.GetValueOrDefault(collection.Id.ToString("N")+":"+hash)!=t.Id||!localRoots.TryGetValue(t.LibraryRootId,out var fileRoot)||!Path.GetFullPath(fileRoot.Path).Equals(Path.GetFullPath(collection.Directory??DefaultCollectionDirectory(collection.Name)),StringComparison.OrdinalIgnoreCase)))ids.Add(track.Id);
+                    foreach(var track in page.Where(t=>!state.FileHashes.TryGetValue(t.Id,out var hash)||state.SharedFiles.GetValueOrDefault(collection.Id.ToString("N")+":"+hash)!=t.Id||!localRoots.TryGetValue(t.LibraryRootId,out var fileRoot)||!Path.GetFullPath(fileRoot.Path).Equals(Path.GetFullPath(collection.Directory??DefaultCollectionDirectory(collection.Name)),StringComparison.OrdinalIgnoreCase)&&!(state.CollectionLayoutVersion<1&&state.ManagedStorageDirectories.Contains(fileRoot.Path,StringComparer.OrdinalIgnoreCase))))ids.Add(track.Id);
                 }
             }
             foreach(var id in ids)

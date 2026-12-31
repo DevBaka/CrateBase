@@ -1,4 +1,4 @@
-﻿using System.Text.Json;
+using System.Text.Json;
 using Cratebase.Core.Models;
 using Cratebase.Import;
 namespace Cratebase.Server;
@@ -27,13 +27,12 @@ public sealed partial class CollaborationClient
         if(invitation.LibraryKey!=null&&!(await store.ReadAsync(ct)).Connections.Any(p=>p.Key==invitation.LibraryKey))
             await ConnectAsync((invitation.Name??peer.Name)+" · Library (lesen/kopieren)",invitation with{Key=invitation.LibraryKey,SharedId=null,SharedName=null,LibraryKey=null,Access=null},false,ct);
     }
-    public async Task SyncMirrorsAsync(CollabConnection peer,CancellationToken ct=default)
+    public async Task SyncMirrorsAsync(CollabConnection peer,CancellationToken ct=default,int maxFiles=int.MaxValue)
     {
         var state=await store.ReadAsync(ct);var bindings=state.Mirrors.Where(m=>m.PeerId==peer.Id).ToArray();if(bindings.Length==0)return;
-        using var lease=await store.EnterFileSynchronizationAsync(ct);
         var catalog=CachedCatalog(peer)??throw new InvalidOperationException("Gemeinsamer Katalog noch nicht verfügbar.");
         if(!catalog.Rights.Download)throw new UnauthorizedAccessException("Gemeinsame Collection benötigt Kopierrecht.");
-        var errors=new List<string>();
+        var errors=new List<string>();var copied=0;
         foreach(var binding in bindings)
         {
             var collection=state.Collections.FirstOrDefault(c=>c.Id==binding.CollectionId&&c.Shared)??throw new KeyNotFoundException("Lokale gemeinsame Collection fehlt.");
@@ -41,20 +40,32 @@ public sealed partial class CollaborationClient
             for(var offset=0;;offset+=200)
             {
                 var page=CachedPage(peer,catalog.RootId,offset);
+                state=await store.ReadAsync(ct);
+                var localRoots=(await roots.GetAllAsync(ct)).ToDictionary(r=>r.Id);
+                var ids=page.Tracks.Select(t=>state.SharedFiles.GetValueOrDefault(collection.Id.ToString("N")+":"+t.ContentHash)).Where(id=>id>0).Distinct().ToArray();
+                var known=(await tracks.GetByIdsAsync(ids,ct)).ToDictionary(t=>t.Id);
+                var mappings=new Dictionary<string,long>();var members=new HashSet<long>();
+                async Task PublishKnown()
+                {
+                    if(mappings.Count>0)await store.ChangeAsync(s=>{foreach(var item in mappings)s.ImportedTracks[item.Key]=item.Value;},ct);
+                    if(members.Count>0)await playlists.AddTracksAsync(inbox,members,ct);
+                }
                 foreach(var remote in page.Tracks)
                 {
                     ct.ThrowIfCancellationRequested();if(remote.ContentHash is not {Length:64} hash||!hash.All(Uri.IsHexDigit)||remote.Missing)continue;
-                    state=await store.ReadAsync(ct);var identity=collection.Id.ToString("N")+":"+hash;
-                    if(state.SharedFiles.TryGetValue(identity,out var localId)&&await tracks.GetByIdAsync(localId,ct) is {} existing)
+                    var identity=collection.Id.ToString("N")+":"+hash;
+                    if(state.SharedFiles.TryGetValue(identity,out var localId)&&known.TryGetValue(localId,out var existing))
                     {
-                        var root=(await roots.GetAllAsync(ct)).FirstOrDefault(r=>r.Id==existing.LibraryRootId);
-                        if(root!=null&&Path.GetFullPath(root.Path).Equals(Path.GetFullPath(directory),StringComparison.OrdinalIgnoreCase)&&File.Exists(LibraryServer.ContainedPath(root.Path,existing.RelativePath)))
-                        {await store.ChangeAsync(s=>s.ImportedTracks[catalog.HostId+":"+remote.Id]=localId,ct);await playlists.AddTracksAsync(inbox,[localId],ct);continue;}
+                        localRoots.TryGetValue(existing.LibraryRootId,out var root);
+                        if(root!=null&&File.Exists(LibraryServer.ContainedPath(root.Path,existing.RelativePath)))
+                        {var key=catalog.HostId+":"+remote.Id;if(state.ImportedTracks.GetValueOrDefault(key)!=localId)mappings[key]=localId;members.Add(localId);continue;}
                     }
-                    try{var local=await ImportTrackAsync(peer,catalog,remote,directory,ct,sharedCollection:collection);await playlists.AddTracksAsync(inbox,[local.Id],ct);}
+                    if(copied>=maxFiles){await PublishKnown();return;}
+                    try{var local=await ImportTrackAsync(peer,catalog,remote,directory,ct,sharedCollection:collection);await playlists.AddTracksAsync(inbox,[local.Id],ct);copied++;}
                     catch(Exception ex) when(ex is IOException||ex is HttpRequestException {StatusCode:System.Net.HttpStatusCode.NotFound})
                     {errors.Add(remote.Title+": "+ex.Message);await store.ChangeAsync(s=>s.Audit.Add(new(DateTime.UtcNow,peer.Name,"Gemeinsame Kopie noch nicht möglich: "+remote.Title+" · "+ex.Message,collection.RootId)),ct);}
                 }
+                await PublishKnown();
                 if(offset+page.Tracks.Length>=page.Total||page.Tracks.Length==0)break;
             }
             // Collection trees stay in the database; NML/filesystem layouts belong to explicit export.

@@ -4,9 +4,27 @@ namespace Cratebase.Server;
 
 public sealed class CollabSyncWorker(Collaboration store,ITrackRepository tracks,ILibraryRootRepository roots,IPlaylistRepository playlists,Action? changed=null):IAsyncDisposable
 {
-    private readonly CancellationTokenSource stop=new();private Task? loop,sourcesLoop,profileLoop;
+    private readonly CancellationTokenSource stop=new();private Task? loop,sourcesLoop,profileLoop,filesLoop;
     public ConcurrentDictionary<Guid,string> Status {get;}=new();
-    public void Start(){loop??=Task.Run(Run);sourcesLoop??=Task.Run(RefreshSources);profileLoop??=Task.Run(SyncProfile);}
+    public void Start(){loop??=Task.Run(Run);sourcesLoop??=Task.Run(RefreshSources);profileLoop??=Task.Run(SyncProfile);filesLoop??=Task.Run(CopyFiles);}
+    private async Task CopyFiles()
+    {
+        using var client=new CollaborationClient(store,tracks,roots,playlists);var since=DateTime.UtcNow;
+        while(!stop.IsCancellationRequested)
+        {
+            try
+            {
+                var current=await store.ReadAsync(stop.Token);
+                if(store.DesktopAudioActive||store.DesktopRoomRoot!=null)since=DateTime.UtcNow;
+                if(DateTime.UtcNow-since>TimeSpan.FromMinutes(1))await store.OrganizeIdleStorageAsync(stop.Token);
+                if(current.TransferLimits.AutomaticCopies)
+                    foreach(var peer in current.Connections.Where(p=>current.Mirrors.Any(m=>m.PeerId==p.Id)))
+                    {using var background=client.BackgroundTransfers();try{await client.SyncMirrorsAsync(peer,stop.Token,maxFiles:2);}catch(OperationCanceledException) when(stop.IsCancellationRequested){break;}catch(Exception ex){Status[peer.Id]="Dateien ausstehend: "+ex.Message;}}
+            }
+            catch(OperationCanceledException) when(stop.IsCancellationRequested){break;}catch(Exception){}
+            try{await Task.Delay(15000,stop.Token);}catch(OperationCanceledException){break;}
+        }
+    }
     private async Task SyncProfile()
     {
         while(!stop.IsCancellationRequested)
@@ -45,7 +63,8 @@ public sealed class CollabSyncWorker(Collaboration store,ITrackRepository tracks
                 var peers=(await store.ReadAsync(stop.Token)).Connections.ToArray();
                 await Parallel.ForEachAsync(peers,new ParallelOptions{MaxDegreeOfParallelism=2,CancellationToken=stop.Token},async(peer,ct)=>
                 {
-                    try{await client.ReconcileAsync(peer,ct:ct);await client.SyncMirrorsAsync(peer,ct);await client.FlushReviewsAsync(peer,ct);await client.RefreshSharedReviewsAsync(peer,ct);Status[peer.Id]=(await store.ReadAsync(ct)).MirrorErrors.GetValueOrDefault(peer.Id)??"Synchronisiert · "+DateTime.Now.ToString("t");}
+                    using var background=client.BackgroundTransfers();
+                    try{await client.ReconcileAsync(peer,ct:ct);await client.FlushReviewsAsync(peer,ct);await client.RefreshSharedReviewsAsync(peer,ct);Status[peer.Id]=(await store.ReadAsync(ct)).MirrorErrors.GetValueOrDefault(peer.Id)??"Verbunden · Metadaten geprüft · "+DateTime.Now.ToString("t");}
                     catch(OperationCanceledException) when(ct.IsCancellationRequested){}
                     catch(Exception ex){Status[peer.Id]="Offline/Prüfung nötig: "+ex.Message;}
                 });
@@ -55,5 +74,5 @@ public sealed class CollabSyncWorker(Collaboration store,ITrackRepository tracks
             catch(Exception){try{await Task.Delay(10000,stop.Token);}catch(OperationCanceledException){break;}}
         }
     }
-    public async ValueTask DisposeAsync(){stop.Cancel();if(loop!=null)await loop;if(sourcesLoop!=null)await sourcesLoop;if(profileLoop!=null)await profileLoop;stop.Dispose();}
+    public async ValueTask DisposeAsync(){stop.Cancel();if(loop!=null)await loop;if(sourcesLoop!=null)await sourcesLoop;if(profileLoop!=null)await profileLoop;if(filesLoop!=null)await filesLoop;stop.Dispose();}
 }

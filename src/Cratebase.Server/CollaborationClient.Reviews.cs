@@ -5,14 +5,16 @@ public sealed partial class CollaborationClient
     {
         var catalog=CachedCatalog(peer)??peer.Cached;if(catalog==null)return;
         var gathered=new List<CollabReview>();
+        var known=(await store.ReadAsync(ct)).PeerReviewVersions.GetValueOrDefault(peer.Id);string? version=null;
         for(var offset=0;;offset+=200)
         {
-            using var response=await Send(peer,"review-snapshot?offset="+offset,ct);var page=await Metadata<CollabReviewPage>(response,ct);
+            using var response=await Send(peer,"review-snapshot?offset="+offset+(offset==0&&known!=null?"&revision="+Uri.EscapeDataString(known):""),ct);var page=await Metadata<CollabReviewPage>(response,ct);
+            if(page.Unchanged)return;version=page.Revision;
             if(page.Reviews.Length>200||page.Total>100_000)throw new IOException("Review-Katalog zu groß.");
             gathered.AddRange(page.Reviews);
             if(offset+200>=page.Total)break;
         }
-        await store.ChangeAsync(s=>{foreach(var group in gathered.GroupBy(r=>r.TrackId))s.CachedReviews[Collaboration.TrackIdentity(catalog.HostId,group.Key)]=group.DistinctBy(r=>r.AuthorId).ToArray();},ct);
+        await store.ChangeAsync(s=>{foreach(var group in gathered.GroupBy(r=>r.TrackId))s.CachedReviews[Collaboration.TrackIdentity(catalog.HostId,group.Key)]=group.DistinctBy(r=>r.AuthorId).ToArray();if(version!=null)s.PeerReviewVersions[peer.Id]=version;},ct);
     }
     public async Task RefreshLocalTagsAsync(CollabState state,Guid host,IReadOnlyCollection<long> remoteIds,CancellationToken ct=default)
     {

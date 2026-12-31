@@ -70,6 +70,12 @@ internal static class SharedDesktopAudioChecks
         Check(guest.Player!.FollowingRoom&&guest.Audio!.RoomInputOpenCount>0,"Joining an already playing room reaches the real continuous desktop audio input");
         Check(guest.Frames>4410&&guest.Player.Waveform?.HasData==true,"Shared join delivers nonzero PCM to the native output callback and loads the waveform");
         var before=Interlocked.Read(ref guest.Frames);await Task.Delay(1500);Check(guest.Frames>before+22050,"Shared audio continues beyond the first buffer while the background follower polls the owner");
+        await store.SetTransferLimitsAsync(new(64,128));
+        var staging=Path.Combine(guest.Dir,"slow-background");Directory.CreateDirectory(staging);
+        using var backgroundClient=new CollaborationClient(guest.Server.Collaboration!,guest.Tracks,guest.Roots,guest.Lists);
+        var folderPeer=(await guest.Server.Collaboration!.ReadAsync()).Connections.Single(p=>p.Cached?.SourceKind=="folder");
+        using var backgroundStop=new CancellationTokenSource();
+        var backgroundCopy=backgroundClient.ImportTrackAsync(folderPeer,folderPeer.Cached!,await backgroundClient.TrackAsync(folderPeer,id),staging,backgroundStop.Token);
         var nextPath=Path.Combine(folder,"next.wav");
         using(var writer=new BinaryWriter(File.Create(nextPath))){const int samples=44100*60;writer.Write("RIFF"u8);writer.Write(36+samples*2);writer.Write("WAVEfmt "u8);writer.Write(16);writer.Write((short)1);writer.Write((short)1);writer.Write(44100);writer.Write(88200);writer.Write((short)2);writer.Write((short)16);writer.Write("data"u8);writer.Write(samples*2);for(var n=0;n<samples;n++)writer.Write((short)(12000*Math.Sin(n*2*Math.PI*330/44100)));}
         var nextId=await host.Tracks.UpsertAsync(new(){LibraryRootId=root.Id,RelativePath="next.wav",Title="After synthetic mix",Artist="Fixture",Format="wav",DurationMs=60000,FileSizeBytes=new FileInfo(nextPath).Length});
@@ -87,7 +93,8 @@ internal static class SharedDesktopAudioChecks
         await Task.Delay(1200);Interlocked.Exchange(ref guest.MaxAudioGap,0);before=Interlocked.Read(ref guest.Frames);
         await Wait(()=>guest.Player.CurrentTrack?.Title=="After synthetic mix");await Task.Delay(1500);
         var gapMs=Interlocked.Read(ref guest.MaxAudioGap)*1000d/Stopwatch.Frequency;
-        Check(guest.Frames>before+44100&&gapMs<1000,"Native shared output crosses mix-end into prefetched B without a one-second audio stall (largest callback gap "+gapMs.ToString("F0")+" ms)");
+        Check(guest.Frames>before+44100&&gapMs<1000&&!backgroundCopy.IsCompleted,"Native shared output crosses mix-end during a slow background file transfer without a one-second audio stall (largest callback gap "+gapMs.ToString("F0")+" ms)");
+        backgroundStop.Cancel();try{await backgroundCopy;}catch(OperationCanceledException){}
         await guest.Server.ReleaseAudioDeviceAsync("desktop");guest.Player.FollowRoom(null,null,0,false,null);
         guest.Audio!.EnableContinuousRoom=false;before=Interlocked.Read(ref guest.Frames);
         await guest.Server.SelectAudioDeviceAsync(new("desktop",localRoot));

@@ -6,7 +6,7 @@ namespace Cratebase.Server;
 
 public sealed partial class Collaboration
 {
-    private async Task<bool> PlayMirroredSelectionAsync(NativeListeningPlay input,CollabGrant grant,CancellationToken ct)
+    private async Task<bool> PlayMirroredSelectionAsync(NativeListeningPlay input,CollabGrant grant,CancellationToken ct,string action="play",CollabRoomCommand? request=null)
     {
         var owner=await SharedRoomOwnerAsync(grant.RootId,ct);
         if(owner==null)return false;
@@ -22,6 +22,7 @@ public sealed partial class Collaboration
         var origins=current.ImportedTracks.Where(p=>p.Value==input.TrackId).Select(p=>p.Key.Split(':',2))
             .Where(p=>p.Length==2&&Guid.TryParse(p[0],out _)&&long.TryParse(p[1],out _)).ToArray();
         var candidates=origins.Select(p=>(Host:Guid.Parse(p[0]),Id:long.Parse(p[1],CultureInfo.InvariantCulture))).ToList();
+        if(current.OwnProfileTracks.TryGetValue(input.TrackId,out var savedOrigin))candidates.Add((savedOrigin.Host,savedOrigin.Track));
         foreach(var cached in peerAudioTracks.Where(p=>p.Value==input.TrackId))
         {
             var peer=current.Connections.FirstOrDefault(p=>p.Id==cached.Key.Peer);
@@ -31,7 +32,7 @@ public sealed partial class Collaboration
         // authorized original instead of uploading the copy back to its owner.
         foreach(var candidate in candidates.Distinct())
         {
-            foreach(var peer in current.Connections.Where(p=>p.SessionSourceId==null&&p.Cached?.HostId==candidate.Host&&p.Cached.Rights.Stream).OrderByDescending(p=>p.Id==owner.Id))
+            foreach(var peer in current.Connections.Concat(AvailableSessionPeers).DistinctBy(p=>p.Id).Where(p=>p.Cached?.HostId==candidate.Host&&p.Cached.Rights.Stream).OrderByDescending(p=>p.Id==owner.Id))
             {
                 try
                 {
@@ -48,6 +49,14 @@ public sealed partial class Collaboration
                 catch(IOException){continue;}
                 await Play(source.SessionSourceId,candidate.Id,source.Cached!.RootId);return true;
             }
+        }
+        var content=current.FileHashes.GetValueOrDefault(input.TrackId)??savedOrigin?.Hash;
+        if(content is {Length:64})
+        {
+            var exact=await client.FindTrackAsync(owner,content,ct);
+            if(exact!=null){await Play(null,exact.Id,owner.Cached!.RootId);return true;}
+            foreach(var source in AvailableSessionPeers.Where(p=>p.SessionSourceId!=null&&p.Key==owner.Key&&p.Address==owner.Address))
+            {var match=await client.FindTrackAsync(source,content,ct);if(match!=null){await Play(source.SessionSourceId,match.Id,source.Cached!.RootId);return true;}}
         }
         // A genuinely local track may also be started through one of this PC's
         // explicitly selected session shares. Never publish its parent drive or
@@ -80,12 +89,13 @@ public sealed partial class Collaboration
 
         async Task Play(Guid? source,long remoteId,long node,string? search=null,string? queryOptions=null)
         {
+            var operation=request?.Operation??Guid.NewGuid();
             for(var retry=0;;retry++)
             {
                 try
                 {
-                    if(source is {} id)await client.SessionQueueAsync(owner,new(id,remoteId,"play",room.Revision,Guid.NewGuid(),node,search,queryOptions,ActorName:ParticipantName,PlaybackMode:input.Mode,MixStyle:input.MixStyle),ct);
-                    else await client.RoomCommandAsync(owner,new("play",room.Revision,Guid.NewGuid(),remoteId,PlaybackMode:input.Mode,MixStyle:input.MixStyle),ct);
+                    if(source is {} id)await client.SessionQueueAsync(owner,new(id,remoteId,action,room.Revision,operation,node,search,queryOptions,ClientId:request?.ClientId,ActorName:request?.ActorName??ParticipantName,PlaybackMode:action=="play"?input.Mode:null,MixStyle:action=="play"?input.MixStyle:null),ct);
+                    else await client.RoomCommandAsync(owner,new(action,room.Revision,operation,remoteId,ClientId:request?.ClientId,ActorName:request?.ActorName??ParticipantName,PlaybackMode:action=="play"?input.Mode:null,MixStyle:action=="play"?input.MixStyle:null),ct);
                     return;
                 }
                 catch(SharedEditConflictException) when(retry<3){room=await client.RoomAsync(owner,ct);}

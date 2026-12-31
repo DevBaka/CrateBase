@@ -15,7 +15,9 @@ public sealed partial class WorkspaceWindow {
   try{
    var saved=JsonSerializer.Deserialize<PlaybackResume>(await _state.ReadAsync("desktop-playback-resume-v1")??"null");if(saved==null||saved.Position<0||!double.IsFinite(saved.Volume)||saved.Queue==null||saved.Queue.Length>1000)return;
    _player.Volume=Math.Clamp(saved.Volume,0,100);_player.ShuffleEnabled=saved.Shuffle;
-   if(saved.Shared){if(saved.Room is {} root&&_server?.IsRunning==true)await _server.SelectAudioDeviceAsync(new("desktop",root));return;}
+   if(_server?.Collaboration?.DesktopRoomRoot!=null)return;
+   if(saved.Shared&&_server?.Collaboration is {} profile&&(await profile.ReadAsync()).DesktopShared==false)return;
+   if(saved.Shared){if(saved.Room is {} root&&_server?.IsRunning==true)await _server.SetListeningModeAsync(true,_server.Collaboration!.HostPublicPresence,selectedRoot:root);return;}
    if(_player.FollowingRoom&&_server!=null){await _server.ReleaseAudioDeviceAsync("desktop");_player.FollowRoom(null,null,0,false,null);}
    var track=await _tracks.GetByIdAsync(saved.TrackId);if(track==null)return;var folder=(await _roots.GetAllAsync()).FirstOrDefault(r=>r.Id==track.LibraryRootId);if(folder==null||!File.Exists(Path.Combine(folder.Path,track.RelativePath))){Status("Vorheriger Track ist nicht erreichbar; Wiedergabe nicht automatisch ersetzt.");return;}
    var queue=new List<Track>();foreach(var id in saved.Queue){if(await _tracks.GetByIdAsync(id) is {} item)queue.Add(item);}if(queue.All(t=>t.Id!=track.Id))queue.Insert(0,track);

@@ -141,7 +141,7 @@ internal static class CollabSyncChecks
         var imported=await secureClient.ImportTrackAsync(securePeer,secureCatalog,source,dest,applySelectedTags:true);
         await secureClient.ImportTrackAsync(securePeer,secureCatalog,source with{Rating=2,Club=false},dest,applySelectedTags:true);
         Check((await friendTracks.GetByIdAsync(imported.Id)) is {Rating:2,ClubReady:false},"Explicit tag-source selection applies to downloaded tracks, including an existing local copy");
-        Check(Directory.GetFiles(dest).Length==1,"Only an explicit download writes one audio file into the chosen folder");
+        Check(Directory.GetFiles(dest,"*",SearchOption.AllDirectories).Length==1,"Only an explicit download writes one audio file into the chosen folder");
         await secureClient.SavePersonalAsync(secureCatalog.HostId,source,new(Rating:3,Trash:true,Review:"Local follow-up"));
         Check((await friendTracks.GetByIdAsync(imported.Id)) is {Rating:3,Trash:true},"Personal reviews update only the corresponding imported local track's selected fields");
         secureCatalog=await secureClient.CatalogAsync(securePeer); // Personal enrollment can change the library revision; start a new import from a current snapshot.
@@ -149,7 +149,7 @@ internal static class CollabSyncChecks
         var nml=Path.Combine(dest,"collab.nml");await new Cratebase.Import.TraktorNmlWriter(friendTracks,friendRoots,friendLists).ExportCollectionAsync(nml,copiedTree.RootId);
         var xml=System.Xml.Linq.XDocument.Load(nml);var exported=xml.Root!.Element("COLLECTION")!.Elements("ENTRY").ToArray();
         Check(exported.Length==1&&(string?)exported[0].Element("INFO")?.Attribute("RANKING")=="255"&&(string?)exported[0].Element("INFO")?.Attribute("COMMENT")=="Selected reviewer","Scoped Collab NML export includes the chosen rating/comment without exporting the entire library");
-        Check(new Cratebase.Import.TraktorNmlReader().ReadCollection(nml).Single().Path.FileName==Path.GetFileName(Directory.GetFiles(dest,"*.wav").Single()),"Collab NML references the actual downloaded audio file");
+        Check(new Cratebase.Import.TraktorNmlReader().ReadCollection(nml).Single().Path.FileName==Path.GetFileName(Directory.GetFiles(dest,"*.wav",SearchOption.AllDirectories).Single()),"Collab NML references the actual downloaded audio file");
         var otherGroup=await lists.CreateAsync("Unrelated",PlaylistNodeType.Folder,null);var otherKey=await server.Collaboration.InviteAsync(otherGroup.Id,"Unrelated reader",new(),DateTime.UtcNow.AddDays(1),true,encrypted:true);
         Check((await secureClient.FeedAsync(securePeer with{Key=otherKey})).Length==0,"Activity feeds cannot escape the invitation's collection scope");
         var corruptFolder=Path.Combine(work,"corrupt-download");Directory.CreateDirectory(corruptFolder);
@@ -198,7 +198,7 @@ internal static class CollabSyncChecks
         Check((await server.Collaboration.ReadAsync()).Connections.Count==beforeOffers+1,"Reconnecting preserves return offers and reuses reciprocal credentials without duplicate connections");
         await mirrorClient.ReconcileAsync(groupPeer);await mirrorClient.SyncMirrorsAsync(groupPeer);
         var friendHetzers=(await friendServer.Collaboration.ReadAsync()).Collections.Single(c=>c.Id==hetzers.Id);
-        Check(Path.GetDirectoryName(Directory.GetFiles(friendHetzers.Directory!,"*.wav",SearchOption.AllDirectories).Single())==friendHetzers.Directory,"Only the selected shared track is copied into the flat collection store");
+        Check(Path.GetRelativePath(friendHetzers.Directory!,Directory.GetFiles(friendHetzers.Directory!,"*.wav",SearchOption.AllDirectories).Single()).Replace('\\','/').Split('/').Length==3,"Only the selected shared track is copied into the Genre/Artist collection store");
         var friendMusic=Path.Combine(work,"friend-source");Directory.CreateDirectory(friendMusic);WriteTone(Path.Combine(friendMusic,"new.wav"),660);var friendRoot=await friendRoots.AddOrGetAsync(friendMusic,"Friend originals");
         var friendId=await friendTracks.UpsertAsync(new(){LibraryRootId=friendRoot.Id,RelativePath="new.wav",Title="Second contribution",Artist="Friend",GenreRaw="Hardstyle",Format="wav",DurationMs=6000});await friendServer.Collaboration.AddToSharedAsync(friendHetzers.Id,(await friendTracks.GetByIdAsync(friendId))!);
         var reciprocal=(await server.Collaboration.ReadAsync()).Mirrors.Single(m=>m.CollectionId==hetzers.Id);var friendPeer=(await server.Collaboration.ReadAsync()).Connections.Single(p=>p.Id==reciprocal.PeerId);

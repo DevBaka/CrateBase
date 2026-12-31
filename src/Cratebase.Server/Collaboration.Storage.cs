@@ -48,17 +48,16 @@ public sealed partial class Collaboration
         {
             if(!allRoots.TryGetValue(track.LibraryRootId,out var root)||root.SessionCache)continue;
             var file=LibraryServer.ContainedPath(root.Path,track.RelativePath);
-            if(Path.GetDirectoryName(file)!.Equals(destination,StringComparison.OrdinalIgnoreCase))continue;
             ids.Add(track.Id);if(File.Exists(file))bytes+=new FileInfo(file).Length;else missing++;
         }
         return new(active,destination,ids.ToArray(),bytes,missing,directories,cleanup.ToArray());
     }
-    public async Task<CollectionStorageResult> MoveStorageAsync(string destination,IProgress<CollectionStorageProgress>? progress=null,CancellationToken ct=default)
+    public async Task<CollectionStorageResult> MoveStorageAsync(string destination,IProgress<CollectionStorageProgress>? progress=null,CancellationToken ct=default,bool keepEmptyDirectories=false)
     {
         await RemoteTaggingGate.WaitAsync(ct);
-        try{return await MoveStorageCoreAsync(destination,progress,ct);}finally{RemoteTaggingGate.Release();}
+        try{return await MoveStorageCoreAsync(destination,progress,ct,keepEmptyDirectories);}finally{RemoteTaggingGate.Release();}
     }
-    private async Task<CollectionStorageResult> MoveStorageCoreAsync(string destination,IProgress<CollectionStorageProgress>? progress,CancellationToken ct)
+    private async Task<CollectionStorageResult> MoveStorageCoreAsync(string destination,IProgress<CollectionStorageProgress>? progress,CancellationToken ct,bool keepEmptyDirectories)
     {
         using var lease=await EnterFileSynchronizationAsync(ct);
         var plan=await PlanStorageAsync(destination,ct);Directory.CreateDirectory(plan.Destination);
@@ -79,9 +78,11 @@ public sealed partial class Collaboration
             ct.ThrowIfCancellationRequested();var track=await tracks.GetByIdAsync(id,ct);if(track==null)continue;
             var original=LibraryServer.ContainedPath(rootMap[track.LibraryRootId].Path,track.RelativePath);
             if(!File.Exists(original)){missing++;continue;}
-            var filename=Path.GetFileName(original);var existing=await tracks.FindByPathAsync(target.Id,filename,ct);
-            if(existing!=null&&existing.Id!=id)filename=SafeName(Path.GetFileNameWithoutExtension(filename))+" ["+id+"]"+Path.GetExtension(filename);
+            var extension=CollectionFileLayout.Extension(original,Path.GetExtension(original));var collision=1;
+            var filename=CollectionFileLayout.Relative(plan.Destination,track,extension,collision);
+            while(await tracks.FindByPathAsync(target.Id,filename,ct) is {} existing&&existing.Id!=id)filename=CollectionFileLayout.Relative(plan.Destination,track,extension,++collision);
             var output=LibraryServer.ContainedPath(plan.Destination,filename);
+            Directory.CreateDirectory(Path.GetDirectoryName(output)!);
             if(original.Equals(output,StringComparison.OrdinalIgnoreCase))continue;
             var before=new FileInfo(original);var length=before.Length;var modified=before.LastWriteTimeUtc;
             var temporary=output+".cratebase-moving-"+Guid.NewGuid().ToString("N");
@@ -91,7 +92,7 @@ public sealed partial class Collaboration
                 {
                     await using var a=File.OpenRead(original);await using var b=File.OpenRead(output);
                     var hashA=await SHA256.HashDataAsync(a,ct);var hashB=await SHA256.HashDataAsync(b,ct);
-                    if(!hashA.SequenceEqual(hashB))output=LibraryServer.ContainedPath(plan.Destination,SafeName(Path.GetFileNameWithoutExtension(filename))+" ["+id+"-"+Guid.NewGuid().ToString("N")[..6]+"]"+Path.GetExtension(filename));
+                    if(!hashA.SequenceEqual(hashB))throw new IOException("Zielname ist bereits durch eine andere Datei belegt. Ablage nach Prüfung erneut ordnen: "+track.DisplayTitle);
                 }
                 if(!File.Exists(output))
                 {
@@ -107,7 +108,7 @@ public sealed partial class Collaboration
                     var after=new FileInfo(original);if(after.Length!=length||after.LastWriteTimeUtc!=modified)throw new IOException("Quelldatei wurde beim Verschieben geändert.");
                     File.SetLastWriteTimeUtc(temporary,modified);File.Move(temporary,output,false);
                 }
-                await tracks.RelocateFileAsync(id,target.Id,Path.GetFileName(output),ct);
+                await tracks.RelocateFileAsync(id,target.Id,Path.GetRelativePath(plan.Destination,output).Replace('\\','/'),ct);
                 originals.Add(original);bytes+=length;moved++;progress?.Report(new(moved,plan.TrackIds.Length,bytes,track.DisplayTitle));
             }
             finally{if(File.Exists(temporary))File.Delete(temporary);}
@@ -115,6 +116,7 @@ public sealed partial class Collaboration
         await ChangeAsync(s=>
         {
             s.CollectionStorageDirectory=plan.Destination;foreach(var peer in s.DownloadFolders.Keys.ToArray())s.DownloadFolders[peer]=plan.Destination;
+            s.CollectionLayoutVersion=1;
             for(var i=0;i<s.Collections.Count;i++)if(s.Collections[i].Shared)s.Collections[i]=s.Collections[i] with{Directory=plan.Destination};
         },ct);
         var retained=0;
@@ -141,6 +143,8 @@ public sealed partial class Collaboration
                     Directory.CreateDirectory(archiveRoot);var name=Hash(Path.GetFullPath(nml))[..10]+"-"+Path.GetFileName(nml);var archived=LibraryServer.ContainedPath(archiveRoot,name);File.Copy(nml,archived,false);File.Delete(nml);
                 }
                 catch(IOException){retained++;}catch(UnauthorizedAccessException){retained++;}
+        if(!keepEmptyDirectories)
+        {
         foreach(var directory in plan.CleanupDirectories.Where(Directory.Exists))
         {
             try
@@ -152,6 +156,7 @@ public sealed partial class Collaboration
         }
         var legacyFolder=Path.Combine(Path.GetDirectoryName(DefaultCollectionDirectory(""))!,"CollabCollections");
         if(Directory.Exists(legacyFolder))try{if(!Directory.EnumerateFileSystemEntries(legacyFolder).Any())Directory.Delete(legacyFolder);}catch(IOException){}catch(UnauthorizedAccessException){}
+        }
         await state.WriteAsync("collection-storage-move-v1",JsonSerializer.Serialize(new{completed=true,directory=plan.Destination,moved,missing,retained}),CancellationToken.None);
         return new(moved,missing,retained,plan.Destination);
     }

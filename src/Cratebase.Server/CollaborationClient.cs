@@ -51,6 +51,7 @@ public sealed partial class CollaborationClient(Collaboration store,ITrackReposi
     }
     private async Task<HttpResponseMessage> Send(CollabConnection peer,string route,CancellationToken ct,HttpMethod? method=null,object? body=null,string? revision=null,Guid? operation=null,bool allowMissing=false,string? range=null)
     {
+        if(backgroundTransfer.Value>0)route+=(route.Contains('?')?"&":"?")+"background=1";
         if(peer.SessionSourceId is {} source)route="session-source/"+source.ToString("N")+"/"+route;
         var addresses=new[]{peer.Address,peer.AlternateAddress}.Concat(peer.Addresses??[]).Where(a=>!string.IsNullOrWhiteSpace(a)).Select(a=>NormalizeAddress(a!,peer.AllowHttp)).Distinct().Take(16).ToArray();
         for(var index=0;index<addresses.Length;index++)
@@ -62,7 +63,7 @@ public sealed partial class CollaborationClient(Collaboration store,ITrackReposi
                 {
                     if(addresses[index].StartsWith("cratebase+peer:",StringComparison.Ordinal)&&!(await store.ReadAsync(ct)).InternetEnabled)throw new HttpRequestException("Öffentliche Internet-Vermittlung ist deaktiviert.");
                     var protectedResponse=await SendEncryptedAsync(peer,addresses[index],route,ct,method,body,revision,operation,range);
-                    try{if(!allowMissing||protectedResponse.StatusCode!=HttpStatusCode.NotFound)Check(protectedResponse);return protectedResponse;}catch{protectedResponse.Dispose();throw;}
+                    try{if(!allowMissing||protectedResponse.StatusCode!=HttpStatusCode.NotFound)Check(protectedResponse);return await PaceResponse(protectedResponse,ct);}catch{protectedResponse.Dispose();throw;}
                 }
                 catch(Exception ex) when(index+1<addresses.Length&&(method==null||method==HttpMethod.Get||operation!=null)&&(ex is HttpRequestException||ex is OperationCanceledException&&!ct.IsCancellationRequested)){continue;}
             }
@@ -75,7 +76,7 @@ public sealed partial class CollaborationClient(Collaboration store,ITrackReposi
             try
             {
                 var response=await http.SendAsync(request,HttpCompletionOption.ResponseHeadersRead,ct);
-                try{if(!allowMissing||response.StatusCode!=HttpStatusCode.NotFound)Check(response);return response;}catch{response.Dispose();throw;}
+                try{if(!allowMissing||response.StatusCode!=HttpStatusCode.NotFound)Check(response);return await PaceResponse(response,ct);}catch{response.Dispose();throw;}
             }
             catch(Exception ex) when(index+1<addresses.Length&&(method==null||method==HttpMethod.Get||operation!=null)&&(ex is HttpRequestException||ex is OperationCanceledException&&!ct.IsCancellationRequested)){}
         }
@@ -118,12 +119,15 @@ public sealed partial class CollaborationClient(Collaboration store,ITrackReposi
     private sealed record CollabEditReceipt(long? NodeId);
     public Task<HttpResponseMessage> StreamAsync(CollabConnection peer,long id,int bitrate,CancellationToken ct=default)=>Send(peer,$"stream/{id}?bitrate={bitrate}",ct);
     public Task<HttpResponseMessage> StreamRangeAsync(CollabConnection peer,long id,int bitrate,long offset,CancellationToken ct=default)=>Send(peer,$"stream/{id}?bitrate={bitrate}",ct,range:$"bytes={offset}-");
-    public async Task<Track> ImportTrackAsync(CollabConnection peer,CollabCatalog catalog,CollabTrack remote,string directory,CancellationToken ct=default,bool applySelectedTags=false,CollabCollection? sharedCollection=null)
+    public async Task<Track> ImportTrackAsync(CollabConnection peer,CollabCatalog catalog,CollabTrack remote,string directory,CancellationToken ct=default,bool applySelectedTags=false,CollabCollection? sharedCollection=null,bool forPlayback=false)
     {
+        using var backgroundCopy=forPlayback?null:BackgroundTransfers();
         if(sharedCollection!=null&&remote.ContentHash==null)
         {using var hashResponse=await Send(peer,"hash/"+remote.Id,ct);remote=remote with{ContentHash=(await Metadata<CollabTrack>(hashResponse,ct)).ContentHash};}
         var identity=catalog.HostId+":"+remote.Id;
         var saved=await store.ReadAsync(ct);
+        using(var checkLease=await store.EnterFileSynchronizationAsync(ct))
+        {
         if(saved.ImportedTracks.TryGetValue(identity,out var id)&&await tracks.GetByIdAsync(id,ct) is {} existing)
         {
             var root=(await roots.GetAllAsync(ct)).FirstOrDefault(r=>r.Id==existing.LibraryRootId);
@@ -141,6 +145,7 @@ public sealed partial class CollaborationClient(Collaboration store,ITrackReposi
                 if(applySelectedTags)await ApplyImportedTags(known,remote,ct);
                 await store.ChangeAsync(s=>{s.ImportedTracks[identity]=known.Id;s.SharedFiles[sharedCollection.Id.ToString("N")+":"+sharedHash]=known.Id;},ct);return known;
             }
+        }
         }
         if(!Directory.Exists(directory))throw new DirectoryNotFoundException("Zielordner fehlt.");
         var format=remote.Format.ToLowerInvariant().Trim('.');
@@ -161,7 +166,7 @@ public sealed partial class CollaborationClient(Collaboration store,ITrackReposi
         var temporary=LibraryServer.ContainedPath(targetDirectory,$".cratebase-{Guid.NewGuid():N}.part");
         try
         {
-            using var response=await Send(peer,"file/"+remote.Id,ct);
+            using var response=await Send(peer,"file/"+remote.Id+(forPlayback?"?interactive=1":""),ct);
             var expected=response.Headers.TryGetValues("X-Cratebase-Sha256",out var hashes)?hashes.Single():throw new IOException("Integritätsnachweis fehlt.");
             if(remote.ContentHash!=null&&!remote.ContentHash.Equals(expected,StringComparison.OrdinalIgnoreCase))throw new IOException("Freigegebene Datei wurde seit der Vorbereitung verändert. Besitzer muss sie erneut prüfen.");
             var length=response.Content.Headers.ContentLength;
@@ -176,8 +181,25 @@ public sealed partial class CollaborationClient(Collaboration store,ITrackReposi
                 await output.FlushAsync(ct);
                 if(copied!=length||!Convert.ToHexString(hash.GetHashAndReset()).Equals(expected,StringComparison.OrdinalIgnoreCase))throw new IOException("Dateiübertragung unvollständig oder Prüfsumme falsch.");
             }
-            ct.ThrowIfCancellationRequested();File.Move(temporary,destination,false);
-            var info=new FileInfo(destination);var local=remote.ToLocal();var libraryRoot=await roots.AddOrGetAsync(directory,"Collab-Import",ct);
+            ct.ThrowIfCancellationRequested();
+            using var publishLease=await store.EnterFileSynchronizationAsync(ct);
+            if(sharedCollection!=null)directory=(await store.ReadAsync(ct)).Collections.Single(c=>c.Id==sharedCollection.Id).Directory??directory;
+            var actualExtension=CollectionFileLayout.Extension(temporary,format);format=actualExtension.TrimStart('.');
+            var collision=1;destination=LibraryServer.ContainedPath(directory,CollectionFileLayout.Relative(directory,remote.ToLocal(),actualExtension,collision));
+            while(File.Exists(destination))
+            {
+                await using var check=File.OpenRead(destination);
+                if(Convert.ToHexString(await SHA256.HashDataAsync(check,ct)).Equals(expected,StringComparison.OrdinalIgnoreCase))break;
+                destination=LibraryServer.ContainedPath(directory,CollectionFileLayout.Relative(directory,remote.ToLocal(),actualExtension,++collision));
+            }
+            Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
+            if(!File.Exists(destination))
+            {
+                var staged=destination+"."+Guid.NewGuid().ToString("N")+".part";
+                try{File.Copy(temporary,staged,false);File.Move(staged,destination,false);}finally{if(File.Exists(staged))File.Delete(staged);}
+            }
+
+            var info=new FileInfo(destination);var local=remote.ToLocal();local.Format=format;var libraryRoot=await roots.AddOrGetAsync(directory,"Collab-Import",ct);
             local.LibraryRootId=libraryRoot.Id;local.RelativePath=Path.GetRelativePath(directory,destination).Replace('\\','/');local.FileSizeBytes=info.Length;local.FileModifiedAtUtc=info.LastWriteTimeUtc;
             local.Id=await tracks.UpsertAsync(local,ct);await store.InitializeImportedFlagsAsync(local,ct);await store.ChangeAsync(s=>{s.ImportedTracks[identity]=local.Id;s.FileHashes[local.Id]=expected;if(sharedCollection!=null)s.SharedFiles[sharedCollection.Id.ToString("N")+":"+expected]=local.Id;},ct);await tracks.SetContentHashAsync([local.Id],expected,ct);await store.ApplyKnownOwnProfileFlagsAsync(local.Id,expected,ct);return local;
         }

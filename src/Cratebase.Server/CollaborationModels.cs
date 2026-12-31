@@ -25,6 +25,12 @@ public sealed record CollabPending(Guid Id,CollabEdit Edit,string Baseline,strin
 public sealed record CollabRelaySettings(bool Enabled=false,string Address="",Guid DeviceId=default,string DeviceKey="",bool AllowHttp=false,int Workers=4);
 public sealed class CollabState
 {
+    public PeerTransferLimits TransferLimits {get;set;}=new();
+    public long? PreferredDesktopRoom {get;set;}
+    public bool? DesktopShared {get;set;}
+    public Dictionary<Guid,DateTime> PeerSnapshotAt {get;set;}=[];
+    public Dictionary<Guid,string> PeerReviewVersions {get;set;}=[];
+    public int CollectionLayoutVersion {get;set;}
     public Dictionary<Guid,OwnProfileLink> OwnProfiles {get;set;}=[];
     public Dictionary<Guid,Guid> OwnProfileGrants {get;set;}=[];
     public Dictionary<string,OwnProfileFlag> OwnProfileFlags {get;set;}=[];
@@ -78,4 +84,4 @@ public sealed record CollabPersonalTags(bool? Club=null,bool? Extended=null,bool
 public sealed record CollabReview(long RootId,Guid AuthorId,string Author,long TrackId,CollabPersonalTags Tags,DateTime UpdatedUtc);
 public sealed record CollabActivity(Guid Id,long RootId,Guid AuthorId,string Author,long TrackId,string Kind,string Text,DateTime AtUtc,string Title="",string Artist="",int? Rating=null);
 public sealed record CollabActivityPost(long TrackId,string Kind,string Text);
-public sealed record CollabReviewPage(CollabReview[] Reviews,int Total);
+public sealed record CollabReviewPage(CollabReview[] Reviews,int Total,string? Revision=null,bool Unchanged=false);

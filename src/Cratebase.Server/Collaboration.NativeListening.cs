@@ -82,6 +82,7 @@ public sealed partial class Collaboration
     public async Task SetDesktopListeningAsync(bool shared,bool visible,CancellationToken ct,long? selectedRoot=null)
     {
         var grant=await NativeGrant(ct,selectedRoot);HostRoomRoot=shared?grant.RootId:null;HostPublicPresence=visible;
+        await ChangeAsync(s=>{s.DesktopShared=shared;if(shared)s.PreferredDesktopRoom=grant.RootId;},ct);
         foreach(var key in listeners.Keys.Where(k=>k.Grant==Guid.Empty))listeners.TryRemove(key,out _);
     }
 }

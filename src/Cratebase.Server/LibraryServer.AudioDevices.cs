@@ -42,7 +42,7 @@ public sealed partial class LibraryServer
     public async Task ReleaseAudioDeviceAsync(string id,CancellationToken ct=default)
     {
         await outputSelectionGate.WaitAsync(ct);try{
-            if(id=="desktop"&&Collaboration?.DesktopRoomRoot is {} departedRoot){await Collaboration.RemoveLocalSessionSourcesAsync(departedRoot,ct);await SetListeningModeAsync(false,Collaboration.HostPublicPresence,ct);}
+            if(id=="desktop"&&Collaboration?.DesktopRoomRoot is {} departedRoot){await Collaboration.RemoveLocalSessionSourcesAsync(departedRoot,ct,forgetSelection:false);await SetListeningModeAsync(false,Collaboration.HostPublicPresence,ct);}
             lock(outputGate){if(selectedOutput==id){selectedOutput=null;outputRoot=null;outputRevision++;}}
         }finally{outputSelectionGate.Release();}
     }

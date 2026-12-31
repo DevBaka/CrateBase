@@ -12,6 +12,7 @@ public sealed partial class CollaborationClient
     {
         var catalog=await CatalogAsync(peer,ct);var old=store.Offline.Catalog(peer.Id);
         if(!force&&old?.HostId==catalog.HostId&&old.Revision==catalog.Revision&&old.Nodes.SequenceEqual(catalog.Nodes)&&old.Rights==catalog.Rights)return catalog;
+        if(!force&&backgroundTransfer.Value>0&&old?.HostId==catalog.HostId&&old.Nodes.SequenceEqual(catalog.Nodes)&&old.Rights==catalog.Rights&&Pending(peer).All(p=>p.Status!="pending")&&DateTime.UtcNow-(await store.ReadAsync(ct)).PeerSnapshotAt.GetValueOrDefault(peer.Id)<TimeSpan.FromMinutes(10))return old;
         if(catalog.SnapshotVersion>=1)return await ReadSnapshotAsync(peer,progress,ct);
         using(var snapshot=await store.Offline.BeginAsync(peer.Id,catalog,ct))
         {
@@ -25,7 +26,7 @@ public sealed partial class CollaborationClient
             if((await CatalogAsync(peer,ct)).Revision!=catalog.Revision)throw new InvalidOperationException("Collection während der Synchronisierung geändert. Alter Offline-Katalog bleibt erhalten.");
             ct.ThrowIfCancellationRequested();snapshot.Commit();
         }
-        await RefreshAsync(peer,catalog,ct);await store.Offline.ReapplyAsync(peer.Id,ct);return catalog;
+        await RefreshAsync(peer,catalog,ct);await store.Offline.ReapplyAsync(peer.Id,ct);await store.ChangeAsync(s=>s.PeerSnapshotAt[peer.Id]=DateTime.UtcNow,ct);return catalog;
     }
     private async Task<CollabCatalog> ReadSnapshotAsync(CollabConnection peer,IProgress<string>? progress,CancellationToken ct)
     {
@@ -57,7 +58,7 @@ public sealed partial class CollaborationClient
                 if(tracks>2_000_000||members>10_000_000)throw new IOException("Snapshot überschreitet das Sicherheitslimit.");
             }
         }
-        await RefreshAsync(peer,catalog,ct);await store.Offline.ReapplyAsync(peer.Id,ct);return catalog;
+        await RefreshAsync(peer,catalog,ct);await store.Offline.ReapplyAsync(peer.Id,ct);await store.ChangeAsync(s=>s.PeerSnapshotAt[peer.Id]=DateTime.UtcNow,ct);return catalog;
     }
     public async Task<int> ReplayAsync(CollabConnection peer,CancellationToken ct=default)
     {

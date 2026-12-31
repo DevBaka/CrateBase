@@ -89,7 +89,7 @@ internal static class CollaborationChecks
         Check(actualHash.SequenceEqual(expectedHash),"Original audio copied with verified SHA-256");
         await friend.Query.SetFlagAsync([imported.Id],"trash",true);await friend.Query.SetFlagAsync([imported.Id],"club",false);
         var again=await client.ImportTrackAsync(peer,catalog,page.Tracks[0],destination);
-        Check(again.Id==imported.Id&&again.Trash&&!again.ClubReady&&Directory.GetFiles(destination).Length==1,"Repeated import preserves local tags and does not duplicate files");
+        Check(again.Id==imported.Id&&again.Trash&&!again.ClubReady&&Directory.GetFiles(destination,"*",SearchOption.AllDirectories).Length==1,"Repeated import preserves local tags and does not duplicate files");
         await client.ImportTreeAsync(peer,catalog,collection.RootId,destination);
         Check((await friend.Collab.ReadAsync()).Collections.Count==1,"Whole subtree imported as independent local collection");
         var clubRoot=await owner.Playlists.EnsureClubRootAsync();var clubKey=await owner.Collab.InviteAsync(clubRoot,"Club",new(true,true),DateTime.UtcNow.AddDays(1),true);
@@ -109,17 +109,17 @@ internal static class CollaborationChecks
         }
         using(var broken=new CollaborationClient(friend.Collab,friend.Tracks,friend.Roots,friend.Playlists,new BadHashHandler()))
         {
-            var bad=page.Tracks[0] with{Id=9999};var count=Directory.GetFiles(destination).Length;
+            var bad=page.Tracks[0] with{Id=9999};var count=Directory.GetFiles(destination,"*",SearchOption.AllDirectories).Length;
             try{await broken.ImportTrackAsync(peer,catalog,bad,destination);throw new Exception("Expected integrity failure");}catch(IOException ex) when(ex.Message.Contains("Prüfsumme")){}
-            Check(Directory.GetFiles(destination).Length==count,"Corrupt transfer never becomes a completed file");
+            Check(Directory.GetFiles(destination,"*",SearchOption.AllDirectories).Length==count,"Corrupt transfer never becomes a completed file");
         }
         using(var cancel=new CancellationTokenSource())
         {
             var slow=new SlowStream();using var cancelling=new CollaborationClient(friend.Collab,friend.Tracks,friend.Roots,friend.Playlists,new SlowHandler(slow));
-            var count=Directory.GetFiles(destination).Length;var pending=cancelling.ImportTrackAsync(peer,catalog,page.Tracks[0] with{Id=8888},destination,cancel.Token);
+            var count=Directory.GetFiles(destination,"*",SearchOption.AllDirectories).Length;var pending=cancelling.ImportTrackAsync(peer,catalog,page.Tracks[0] with{Id=8888},destination,cancel.Token);
             await slow.Started.Task.WaitAsync(TimeSpan.FromSeconds(5));cancel.Cancel();
             try{await pending;throw new Exception("Expected transfer cancellation");}catch(OperationCanceledException){}
-            Check(Directory.GetFiles(destination).Length==count,"Cancellation removes the incomplete file and registers no finished copy");
+            Check(Directory.GetFiles(destination,"*",SearchOption.AllDirectories).Length==count,"Cancellation removes the incomplete file and registers no finished copy");
         }
         using(var version=new LibraryRevision(owner.Factory))
         {

@@ -91,11 +91,14 @@ public sealed partial class Collaboration(IWorkspaceStateStore state,ITrackRepos
         var digest=Encoding.ASCII.GetBytes(Hash(secret));
         var grant=current.Grants.FirstOrDefault(g=>g.ExpiresUtc>DateTime.UtcNow&&CryptographicOperations.FixedTimeEquals(digest,Encoding.ASCII.GetBytes(g.KeyHash)));
         if(secret.Length!=64||grant==null){context.Response.StatusCode=401;return;}
+        if(context.Request.Query["background"]=="1")context.Response.Body=new PacedStream(context.Response.Body,UploadBudget,writing:true);
         if(grant.TransportKey!=null&&!context.Items.ContainsKey("collab-sealed")){context.Response.StatusCode=403;return;}
         var route=context.Request.Path.Value??"";
+        if(route.StartsWith("/api/collab/v1/file/",StringComparison.Ordinal)&&context.Request.Query["interactive"]!="1"&&context.Request.Query["background"]!="1")context.Response.Body=new PacedStream(context.Response.Body,UploadBudget,writing:true);
         if(route is "/api/collab/v1/own-profile/pair" or "/api/collab/v1/own-profile/sync" or "/api/collab/v1/own-profile/labels" or "/api/collab/v1/own-profile/disconnect" or "/api/collab/v1/own-profile/resolve"){await HandleOwnProfileAsync(context,grant,changed);return;}
         if(current.OwnProfileGrants.ContainsKey(grant.Id))throw new UnauthorizedAccessException();
         var scope=await AccessScopeAsync(grant,ct);
+        if(route=="/api/collab/v1/find-track"&&HttpMethods.IsGet(context.Request.Method)){await FindTrackByHash(context,grant,scope,ct);return;}
         if(HttpMethods.IsGet(context.Request.Method)&&route=="/api/collab/v1/automix-wave"){await HandleMixWaveAsync(context,grant,scope);return;}
         if(HttpMethods.IsGet(context.Request.Method)&&route=="/api/collab/v1/room-radio-clock"){await HandleRadioClockAsync(context,grant);return;}
         if(HttpMethods.IsGet(context.Request.Method)&&route.StartsWith("/api/collab/v1/room-radio/",StringComparison.Ordinal)){await HandleRadioAsync(context,grant,cache,settings,route["/api/collab/v1/room-radio/".Length..]);return;}
@@ -116,8 +119,10 @@ public sealed partial class Collaboration(IWorkspaceStateStore state,ITrackRepos
         if(route=="/api/collab/v1/review-snapshot"&&HttpMethods.IsGet(context.Request.Method))
         {
             var offset=int.TryParse(context.Request.Query["offset"],out var value)&&value>=0?value:0;var all=current.SharedReviews.Where(r=>r.RootId==grant.RootId).OrderBy(r=>r.AuthorId).ThenBy(r=>r.TrackId).ToArray();
+            var reviewVersion=all.Length+":"+(all.Select(r=>r.UpdatedUtc.Ticks).DefaultIfEmpty().Max());
+            if(offset==0&&context.Request.Query["revision"]==reviewVersion){await context.Response.WriteAsJsonAsync(new CollabReviewPage([],all.Length,reviewVersion,true),ct);return;}
             var page=new List<CollabReview>();foreach(var review in all.Skip(offset).Take(200)){try{await SharedTrack(review.TrackId,grant,scope,ct);page.Add(review);}catch(KeyNotFoundException){}}
-            await context.Response.WriteAsJsonAsync(new CollabReviewPage(page.ToArray(),all.Length),ct);return;
+            await context.Response.WriteAsJsonAsync(new CollabReviewPage(page.ToArray(),all.Length,reviewVersion),ct);return;
         }
         if(route.StartsWith("/api/collab/v1/track/",StringComparison.Ordinal)&&HttpMethods.IsGet(context.Request.Method)&&long.TryParse(route.Split('/')[^1],out var singleId))
         {await context.Response.WriteAsJsonAsync(SharedDto(await SharedTrack(singleId,grant,scope,ct),current),ct);return;}

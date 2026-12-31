@@ -28,19 +28,17 @@ public sealed partial class WorkspaceWindow
         {
             try{
                 await _server.StartAsync(_serverSettings);_serverStartupError=null;
-                if(_server.Collaboration is {} listening){
-                    listening.SetPublicPresence(await _state.ReadAsync("listening-public-v1")!="false");
-                    if((_serverSettings.AllowHostRoomPlayback||await _state.ReadAsync("listening-shared-v1")=="true")&&await _state.ReadAsync("listening-shared-v1")!="false"&&(await _server.ReadAudioDevicesAsync()).SelectedId==null){
-                        var pref=await DesktopAutomixPreference.ReadAsync(_state);
-                        var rooms=await listening.ListeningRoomsAsync();
-                        var room=rooms.FirstOrDefault(r=>r.RootId==pref.Root)??rooms.FirstOrDefault();
-                        if(room!=null)await _server.SelectAudioDeviceAsync(new("desktop",room.RootId));
-                    }
-                }
+
             }
             catch(Exception ex){_serverStartupError="Serverstart fehlgeschlagen: "+ex.Message;Status(_serverStartupError);}
         }
         if(_server!=null&&!_server.IsRunning)try{await _server.EnsureNativeClientAsync();}catch(Exception ex){Status("Lokaler Hörraum-Client konnte nicht starten: "+ex.Message);}
+        if(_server?.Collaboration is {} listening)
+        {
+            listening.SetPublicPresence(await _state.ReadAsync("listening-public-v1")!="false");
+            var flag=await _state.ReadAsync("listening-shared-v1");var pref=await DesktopAutomixPreference.ReadAsync(_state);
+            try{await _server.RestoreDesktopSessionAsync(flag=="false"?false:flag=="true"||_serverSettings.AllowHostRoomPlayback?true:null,pref.Root);}catch(Exception ex){Status("Vorheriger Hörraum wird wieder verbunden: "+ex.Message);}
+        }
         _server?.StartPeerSynchronization();
         if(_server?.Collaboration is {} collab&&(await collab.ReadAsync()).DirectSharingEnabled)
             try{await _server.PrepareSharingAsync();}catch(Exception ex){Status("Collab-Freigabe konnte nicht starten: "+ex.Message);}

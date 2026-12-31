@@ -142,12 +142,18 @@ public sealed partial class Collaboration
     }
     internal async Task<long> PrepareSessionRoomTrackAsync(long root,Guid source,long remoteId,CancellationToken ct)
     {
+        var saved=await ReadAsync(ct);var own=LocalSessionSources(root).FirstOrDefault(s=>s.Id==source&&s.HostId==saved.HostId);
+        if(own!=null)
+        {
+            var ownGrant=saved.Grants.FirstOrDefault(g=>g.KeyHash==Hash(own.Invitation.Key)&&g.ExpiresUtc>DateTime.UtcNow&&g.Rights.Stream)??throw new UnauthorizedAccessException();
+            var ownTarget=await NativeGrant(ct,root);await PrepareWebRoomTrackAsync(ownGrant,ownTarget,remoteId,ct);sessionAliases[(source,remoteId)]=remoteId;return remoteId;
+        }
         var peer=await SessionSourcePeerAsync(root,source,ct);using var client=new CollaborationClient(this,tracks,roots,playlists);
         var catalog=await client.CatalogAsync(peer,ct);if(!catalog.Rights.Download)throw new UnauthorizedAccessException("Freigabe erlaubt keine Übernahme in den Raumcache.");
         var remote=await client.TrackAsync(peer,remoteId,ct);var clean=remote.ToLocal();
         foreach(var field in taggedFields)field.Property.SetValue(clean,false);
         var directory=Path.Combine(WebStateDirectory,"session-media",source.ToString("N"));Directory.CreateDirectory(directory);await roots.MarkSessionCacheAsync((await roots.AddOrGetAsync(directory,"Session-Zwischenspeicher",ct)).Id,ct);
-        var local=await client.ImportTrackAsync(peer,catalog,CollabTrack.From(clean) with{Id=remote.Id,ContentHash=remote.ContentHash},directory,ct);
+        var local=await client.ImportTrackAsync(peer,catalog,CollabTrack.From(clean) with{Id=remote.Id,ContentHash=remote.ContentHash},directory,ct,forPlayback:true);
         sessionAliases[(source,remoteId)]=local.Id;
         var current=await ReadAsync(ct);if(current.FileHashes.TryGetValue(local.Id,out var hash))await tracks.SetContentHashAsync([local.Id],hash,ct);
         var localRoot=(await roots.GetAllAsync(ct)).First(r=>r.Id==local.LibraryRootId);var path=Path.GetDirectoryName(Path.Combine(localRoot.Path,local.RelativePath))!;

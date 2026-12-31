@@ -134,10 +134,52 @@ Für die Funktion müssen beide Desktop-Apps aktualisiert sein.
 
 Der PC-Assistent zeigt nun ausdrücklich den Collection-Dateispeicher dieses
 PCs an und lässt ihn vor dem Verbinden auswählen. Standard ist der persönliche
-Musikordner mit dem Unterordner Cratebase Collection. Der Pfad wird nicht vom
+Musikordner mit dem Unterordner **Cratebase**. Der Pfad wird nicht vom
 Heim-PC auf den Laptop übertragen. Bestehende verwaltete Dateien können mit
 ihren Datenbankzuordnungen umgezogen werden; ursprüngliche Musikordner bleiben
 erhalten. Später lässt sich derselbe Speicher weiter unter Dateispeicher ändern.
+
+Neue Dateien landen direkt unter `Genre/Artist/Artist - Titel.ext`. Collections
+und Playlistbäume sind Zuordnungen in der Datenbank, keine zusätzlichen Kopien
+pro Collection. Prüfsummen bleiben in der Datenbank; nur echte Namenskollisionen
+bekommen einen numerischen Zusatz. Die Übertragung prüft Größe und SHA-256 und
+erhält die Originalbytes einschließlich vorhandener eingebetteter Cover. Der
+Dateikopf korrigiert bekannte falsche Audio-Endungen; beschädigte Originaldateien
+werden dadurch nicht repariert. Windows-Dateisymbole hängen von den installierten
+Dateizuordnungen ab.
+
+Alte Standardablagen werden auf `Musik/Cratebase` umgestellt. Bestehende Dateien
+werden erst nach einer Minute ohne Desktop-/Hörraumwiedergabe geordnet; beginnt
+Musik, wird die Arbeit unterbrochen und später fortgesetzt. Die Schaltfläche
+**Bestehende Collection-Dateien jetzt in diese Ablage einsortieren** führt die
+Umstellung ausdrücklich aus. Track-IDs, Tags und Playlistzuordnungen bleiben
+erhalten. Leere Altordner können bestehen bleiben.
+
+## Wiederverbinden und Datenverbrauch
+
+Der zuletzt gewählte gemeinsame Hörraum bleibt über Neustarts/Updates erhalten,
+auch wenn der Host gerade offline ist. Die vorhandenen Verbindungsworker versuchen
+weiter, ihn zu erreichen; ein neuer Einladungslink ist nicht nötig. Bewusst
+gewähltes Solo bleibt Solo. Ein widerrufener oder abgelaufener Zugang muss erneut
+freigegeben werden.
+
+Unter **PCs verbinden → Datenverbrauch** lassen sich Upload und Download für
+Hintergrunddaten getrennt speichern. Standard sind 64 KiB/s Upload und 128 KiB/s
+Download, Minimum jeweils 16 KiB/s. Gleichzeitige Hintergrundübertragungen teilen
+sich das jeweilige Budget. Originaldatei-Downloads werden am Sender standardmäßig
+ebenfalls gedrosselt, auch bei älteren Clients. Laufende Audiostreams und explizites
+Vorbereiten für die Wiedergabe nutzen den bevorzugten Weg zusätzlich: Die Einstellung
+ist **kein Gesamtlimit des Netzwerkadapters**. Bei mehreren Hörern muss dafür
+zusätzliche Uploadkapazität vorhanden sein.
+
+Automatische Dateikopien können ausgeschaltet werden. Bereits laufende Dateien
+können noch fertig werden. Die Dateikopie läuft unabhängig vom Abgleich von Tags,
+Quellen und Wiedergabe; ein langsamer Download hält keine globale Dateisperre.
+Pro Hintergrundrunde werden höchstens zwei neue Dateien übernommen. Vorhandene
+Kopien werden wiederverwendet, auch während einer Ablageumstellung. Unveränderte
+Reviews übertragen nur eine Versionsantwort; vollständige Hintergrundkataloge
+werden ohne ausstehende Änderungen höchstens alle zehn Minuten neu geladen.
+Eine ausdrücklich angeforderte Aktualisierung bleibt möglich.
 
 ## Prüfung der PC-Verbindung
 

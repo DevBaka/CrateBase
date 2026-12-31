@@ -1,4 +1,4 @@
-﻿using System.Net;
+using System.Net;
 using System.Net.Http.Json;
 using System.Net.Sockets;
 using System.Text.Json;
@@ -155,6 +155,64 @@ internal static class SessionSourcesChecks
         using(var bad=new HttpRequestMessage(HttpMethod.Post,guestState.Relay.Address+$"relay/v1/{guestState.Relay.DeviceId:N}/poll")){bad.Headers.Authorization=new("Bearer",new string('F',64));Check((await web.SendAsync(bad)).StatusCode==HttpStatusCode.Unauthorized,"Guessing a reverse device ID never grants access to its request queue");}
         await host.Store.RevokeAsync(invite.Id);Check((await web.GetAsync(route+"api/collab/v1/catalog")).StatusCode==HttpStatusCode.ServiceUnavailable,"Revoking the invitation immediately removes its reverse relay registration");
         Console.WriteLine("PASS: two-PC wizard, host-only reachability, bidirectional folders/audio, playlist hierarchy, real actor names, presence and revocation");
+    }
+    public static async Task RunReconnectLimitsAsync()
+    {
+        await using var host=await Fixture.Create();await using var guest=await Fixture.Create();
+        var group=await host.Store.CreateAsync("Shared Collection");await host.Store.EnableSharedAsync(group.RootId,Path.Combine(host.Directory,"collection"));
+        var folder=Path.Combine(host.Directory,"Music");Directory.CreateDirectory(folder);var id=await AddTone(host,folder,"Stored source",220,8);
+        var setup=await host.Server.CreatePcHostAsync(host.Address.ToString(),"Home",[(await host.Server.PcShareChoicesAsync()).Single(c=>c.Target.Path==folder).Key]);
+        var joined=await guest.Server.JoinPcHostAsync(setup.Invitation!,"Laptop",["personal"],collectionDirectory:Path.Combine(guest.Directory,"collection"));
+        var root=await guest.Store.LocalSessionRootAsync(joined.Peer!);var connectionCount=(await guest.Store.ReadAsync()).Connections.Count;
+        await guest.RestartAsync();await host.Server.StopAsync();
+        await guest.Server.RestoreDesktopSessionAsync();
+        Check(guest.Store.DesktopRoomRoot==root&&(await guest.Store.ReadAsync()).Connections.Count==connectionCount,"Restart restores the selected shared room without an online host or another invitation");
+        await host.Server.StartAsync(host.Settings);await host.Store.PublishSessionChoicesAsync(group.RootId,new(host.Address.Port,[host.Address.ToString()]),[new(LibraryTargetKind.Directory,"Music",Path:folder)]);
+        using var client=new CollaborationClient(guest.Store,guest.Tracks,guest.Roots,guest.Lists);var peer=(await guest.Store.ReadAsync()).Connections.Single(p=>p.Cached?.SourceKind=="folder");
+        await guest.Server.PlayRemoteSourceAsync(peer,id,peer.Cached!.RootId,"",0);var playing=await guest.Server.ReadListeningRoomAsync(root);
+        Check(playing.Playing&&(await host.Server.ReadListeningRoomAsync(group.RootId)).Track?.Id==id,"The host's own music starts from its original file without downloading its own file back over HTTP");
+        var local=playing.Track!.Id;
+        await guest.RestartAsync();await guest.Server.RestoreDesktopSessionAsync();
+        playing=await guest.Server.ReadListeningRoomAsync(root);
+        await guest.Server.ReadListeningRoomAsync(root,new("play",0,Guid.NewGuid(),playing.Track!.Id));
+        Check((await guest.Server.ReadListeningRoomAsync(root)).Playing,"A remote current-song play command still resolves after runtime-only audio mappings were lost on restart");
+        var remote=await client.TrackAsync(peer,id);var marked=await client.SetRemoteFlagAsync(peer,remote,"dark",true);
+        await guest.Lists.AddTracksAsync(await guest.Store.SharedInboxAsync(root),[marked.Local.Id]);
+        await guest.Store.ChangeAsync(s=>s.ImportedTracks.Clear());
+        await guest.Server.ReadListeningRoomAsync(root,new("play",0,Guid.NewGuid(),marked.Local.Id));
+        Check((await host.Server.ReadListeningRoomAsync(group.RootId)).Track?.Title==remote.Title,"A synchronized collection copy resolves by authorized live content identity even before an offline catalog has been populated");
+        await guest.Server.SetListeningModeAsync(false,true);await guest.RestartAsync();await guest.Server.RestoreDesktopSessionAsync();
+        Check(guest.Store.DesktopRoomRoot==null,"An explicitly selected Solo mode survives restart and is not overridden by automatic joining");
+        try{await host.Store.SetTransferLimitsAsync(new(8,128));throw new Exception("Below-minimum limit accepted");}catch(ArgumentException){}
+        var rateId=await AddTone(host,folder,"Transfer fixture",440,2);
+        await host.Store.SetTransferLimitsAsync(new(64,128));
+        using var homeClient=new CollaborationClient(host.Store,host.Tracks,host.Roots,host.Lists);var invitation=CollabPairing.Decode(setup.Invitation!);
+        var folderInvite=invitation.Access!.Single(a=>a.Name=="Music");var downloadPeer=await homeClient.OpenSessionSourceAsync(folderInvite);
+        async Task<byte[]> Download(string query){using var response=await homeClient.ForwardSessionAsync(downloadPeer,$"file/{rateId}"+query,HttpMethod.Get,null,null,default);return await response.Content.ReadAsByteArrayAsync();}
+        var watch=System.Diagnostics.Stopwatch.StartNew();var downloads=await Task.WhenAll(Download(""),Download(""));watch.Stop();
+        Check(watch.Elapsed.TotalSeconds>=4&&downloads[0].SequenceEqual(downloads[1]),"The upload cap is shared by concurrent background downloads and preserves every byte ("+watch.Elapsed.TotalSeconds.ToString("F1")+" s)");
+        watch.Restart();var interactive=await Download("?interactive=1");watch.Stop();Check(watch.Elapsed.TotalSeconds<1.5&&interactive.SequenceEqual(downloads[0]),"Interactive playback data bypasses the background queue while maintaining the same bytes");
+        await host.Store.SetTransferLimitsAsync(new(4096,128));await guest.Store.SetTransferLimitsAsync(new(96,32));
+        using(var receive=new CollaborationClient(guest.Store,guest.Tracks,guest.Roots,guest.Lists))
+        using(receive.BackgroundTransfers())
+        {
+            watch.Restart();using var response=await receive.ForwardSessionAsync(peer,$"file/{rateId}",HttpMethod.Get,null,null,default);var received=await response.Content.ReadAsByteArrayAsync();watch.Stop();
+            Check(watch.Elapsed.TotalSeconds>=4&&received.SequenceEqual(downloads[0]),"The receiving PC independently caps background downloads and preserves the original bytes");
+        }
+        await guest.Store.SetTransferLimitsAsync(new(96,192,false));await guest.RestartAsync();
+        Check((await guest.Store.ReadAsync()).TransferLimits==new PeerTransferLimits(96,192,false),"Per-PC bandwidth settings and the automatic-copy switch persist across restart");
+        var mislabeled=await AddTone(host,folder,"Header fixture",330,2);var fixture=(await host.Tracks.GetByIdAsync(mislabeled))!;
+        var wav=Path.Combine(folder,fixture.RelativePath);var mp3=Path.ChangeExtension(wav,".mp3");File.Move(wav,mp3);await host.Tracks.RelocateFileAsync(mislabeled,fixture.LibraryRootId,Path.GetFileName(mp3));
+        fixture.RelativePath=Path.GetFileName(mp3);fixture.Format="mp3";await host.Tracks.UpsertAsync(fixture);
+        await guest.Store.SetTransferLimitsAsync(new(96,32,false));
+        using(var transfer=new CollaborationClient(guest.Store,guest.Tracks,guest.Roots,guest.Lists))
+        {
+            var destination=Path.Combine(guest.Directory,"format-check");Directory.CreateDirectory(destination);watch.Restart();var imported=await transfer.ImportTrackAsync(peer,peer.Cached!,await transfer.TrackAsync(peer,mislabeled),destination);watch.Stop();
+            Check(watch.Elapsed.TotalSeconds>=4,"Explicit original-file imports also respect the receiving PC's background download cap");
+            Check(imported.Format=="wav"&&imported.RelativePath.Split('/').Length==3&&File.ReadAllBytes(Path.Combine(destination,imported.RelativePath)).SequenceEqual(File.ReadAllBytes(mp3)),"Imports correct a misleading audio extension from the file header, use Genre/Artist/Title and preserve every original byte");
+        }
+        await CheckStorageAsync();
+        Check(Path.GetFileName(Collaboration.DefaultCollectionDirectory(""))=="Cratebase","Fresh installations use one Music/Cratebase directory");
     }
     public static async Task RunOwnProfileAsync()
     {
@@ -372,10 +430,13 @@ internal static class SessionSourcesChecks
         try{await f.Store.PlanStorageAsync(original);throw new Exception("Original library accepted as store destination");}catch(ArgumentException){}
         var target=Path.Combine(f.Directory,"one-store");var moved=await f.Store.MoveStorageAsync(target);
         var roots=(await f.Roots.GetAllAsync()).ToDictionary(r=>r.Id);var a=(await f.Tracks.GetByIdAsync(copy1.Id))!;var b=(await f.Tracks.GetByIdAsync(copy2.Id))!;
-        Check(moved.Moved==2&&roots[a.LibraryRootId].Path==target&&roots[b.LibraryRootId].Path==target&&Path.GetDirectoryName(Path.Combine(target,a.RelativePath))==target,"A single flat file store replaces per-collection directories");
+        Check(moved.Moved==2&&roots[a.LibraryRootId].Path==target&&roots[b.LibraryRootId].Path==target&&a.RelativePath.Split('/').Length==3&&b.RelativePath.Split('/').Length==3,"One store with Genre/Artist/Title files replaces per-collection directories");
         Check(a.Dark&&(await f.Query.QueryAsync(new(new(LibraryTargetKind.Playlist,"Keep",ownList.Id)))).Single().Id==copy1.Id,"Moving storage preserves track IDs, own tags and playlist memberships");
         Check(File.Exists(Path.Combine(original,"Keep original.wav"))&&!(Directory.Exists(first.Directory!)||Directory.Exists(second.Directory!)),"Only managed copies move; original music stays in place and empty old collection folders are removed");
         var after=await f.Store.ReadAsync();Check(after.Collections.Where(c=>c.Shared).All(c=>c.Directory==target)&&after.CollectionStorageDirectory==target,"Every shared collection points at the chosen common store after the move");
+        var organized=Path.Combine(target,a.RelativePath);var flat=Path.Combine(target,"old-flat-file.wav");File.Move(organized,flat);await f.Tracks.RelocateFileAsync(a.Id,a.LibraryRootId,Path.GetFileName(flat));
+        var inPlace=await f.Store.MoveStorageAsync(target);a=(await f.Tracks.GetByIdAsync(a.Id))!;
+        Check(inPlace.Moved==1&&a.RelativePath.Split('/').Length==3&&!File.Exists(flat),"Existing flat files are organized in place without requiring a second storage directory");
         var again=await f.Store.MoveStorageAsync(Path.Combine(f.Directory,"moved-again"));Check(again.Moved==2&&File.Exists(Path.Combine(original,"Keep original.wav")),"Storage can be moved again without dropping mappings or moving the original library");
     }
     private static async Task CheckFolderIndexAsync()

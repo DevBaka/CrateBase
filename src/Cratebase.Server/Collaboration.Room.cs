@@ -21,7 +21,7 @@ public sealed partial class Collaboration
         public double EarliestMixStart;
         public Task<long?>? AdvisorTask;public CancellationTokenSource? AdvisorCancel;public long AdvisorTrack;public RoomSource? AdvisorSource;
         public string Mode="order";public RoomSource? Source;public ShufflePreferences Preferences=new();public Guid? HistorySessionId;public Guid? LoggedHistoryEntry;
-        public Track? LastAudible;public Guid? LastAudibleEntry;public readonly List<Track> RecentAudible=[];
+        public Track? LastAudible;public Guid? LastAudibleEntry,ExplicitPlayEntry;public readonly List<Track> RecentAudible=[];
         public Guid? LoggedIncomingHistoryEntry;
         public bool SeekSinceIncoming;
         public long Revision=1;public List<CollabRoomEntry> Queue=[];public int Index=-1;public bool Playing;
@@ -56,10 +56,9 @@ public sealed partial class Collaboration
             if(command?.Action is "play" or "enqueue")
             {
                 if(command.TrackId is not {} localId)throw new ArgumentException("Track fehlt.");await ListeningTrack(localId,grant,scope,ct);
-                var hash=groupState.FileHashes.GetValueOrDefault(localId);var remote=hash==null?null:Offline.FindHash(connection.Id,hash);
-                var remoteId=remote?.Id??peerAudioTracks.FirstOrDefault(p=>p.Key.Peer==connection.Id&&p.Value==localId).Key.Track;
-                if(remoteId<=0)throw new ArgumentException("Track noch nicht zum gemeinsamen Hörraum-Besitzer synchronisiert. Bitte kurz warten und erneut versuchen.");
-                command=command with{TrackId=remoteId};
+                var remoteRoom=await client.RoomAsync(connection,ct);
+                await PlayMirroredSelectionAsync(new(localId,new(new(LibraryTargetKind.Collection,"Hörraum-Auswahl")),command.PlaybackMode??remoteRoom.PlaybackMode,command.MixStyle),grant,ct,command.Action,command);
+                command=null;
             }
             var shared=command==null?await client.RoomAsync(connection,ct):await client.RoomCommandAsync(connection,command,ct);
             var usePlaybackCache=false;
@@ -99,7 +98,7 @@ public sealed partial class Collaboration
                 while(room.Index>=0&&room.Index<room.Queue.Count)
                 {
                     try{var selected=await RoomDuration(await ListeningTrack(room.Queue[room.Index].TrackId,grant,scope,ct),settings,ct);
-                        if(room.Queue[room.Index].Id!=room.LastAudibleEntry&&PlaybackIdentity.Same(room.LastAudible,selected)){room.Queue.RemoveAt(room.Index);room.PositionMs=0;room.Updated=now;room.Revision++;continue;}
+                        if(room.Queue[room.Index].Id!=room.LastAudibleEntry&&room.Queue[room.Index].Id!=room.ExplicitPlayEntry&&PlaybackIdentity.Same(room.LastAudible,selected)){room.Queue.RemoveAt(room.Index);room.PositionMs=0;room.Updated=now;room.Revision++;continue;}
                         room.Source?.Played.Add(selected.Id);if(room.MixJob?.IsCompletedSuccessfully==true&&room.MixJob.Result.Info.TrackId!=selected.Id)room.MixActive=false;return selected;}
                     catch(KeyNotFoundException){room.Queue.RemoveAt(room.Index);room.PositionMs=0;room.Updated=now;room.Revision++;}
                 }
@@ -188,7 +187,7 @@ public sealed partial class Collaboration
                             }
                             var playIndex=room.Index+1;
                             room.Queue.Insert(playIndex,new(Guid.NewGuid(),requested!.Id,actor,requested.DisplayTitle,requested.DisplayArtist,current.FileHashes.GetValueOrDefault(requested.Id)));
-                            room.Index=playIndex;room.Playing=true;position=0;break;
+                            room.Index=playIndex;room.ExplicitPlayEntry=room.Queue[playIndex].Id;room.Playing=true;position=0;break;
                         case "output":HostRoomRoot=command.OutputDevice=="desktop"?grant.RootId:null;break;
                         case "automix":room.ContinuityEntry=null;if(command.PlaybackMode!=null)room.Mode=command.PlaybackMode;await state.WriteAsync("room-automix-style:"+grant.RootId,command.MixStyle!,ct);room.MixStyle=command.MixStyle!;room.MixActive=false;room.MixKey=null;room.Markers=null;room.MixCancel?.Cancel();room.MixJob=null;break;
                         case "markers":room.ContinuityEntry=null;room.Markers=command.Markers;room.MixActive=false;room.MixKey=null;break;

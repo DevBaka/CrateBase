@@ -36,7 +36,7 @@ internal static class CollabAccessChecks
         try{using var forbidden=await client.StreamAsync(folderPeer,b,160);throw new Exception("Expected folder stream denial");}catch(UnauthorizedAccessException){}
         var destination=Path.Combine(work,"copy");Directory.CreateDirectory(destination);
         try{await client.ImportTrackAsync(folderPeer,folderCatalog,CollabTrack.From((await tracks.GetByIdAsync(b))!),destination);throw new Exception("Expected guessed ID denial");}catch(HttpRequestException ex) when(ex.StatusCode==HttpStatusCode.NotFound){}
-        Check(Directory.GetFiles(destination).Length==0,"A guessed out-of-folder track ID cannot be copied");
+        Check(Directory.GetFiles(destination,"*",SearchOption.AllDirectories).Length==0,"A guessed out-of-folder track ID cannot be copied");
         var traktorPeer=peers.Single(p=>p.Key==traktorKey);var traktorCatalog=await client.CatalogAsync(traktorPeer);
         Check((await client.PageAsync(traktorPeer,traktorCatalog.RootId)).Tracks.Single().Id==a&&(await client.PageAsync(traktorPeer,playlist.Id)).Tracks.Single().Id==a,"Traktor collection and its playlists exclude manually added non-Traktor tracks");
         await client.SynchronizeAsync(traktorPeer);Check(client.CachedPage(traktorPeer,playlist.Id).Tracks.Single().Id==a,"Traktor-only filtering survives offline hierarchy synchronization");
