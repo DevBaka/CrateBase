@@ -74,6 +74,9 @@ internal static class PlayerTransitionChecks
         actualPosition=30000;editor.ShowSnapshot(snapshot with{CurrentWaveform=detail,Transition=new(null,[],[],0,0,"Analyse läuft")});
         Check(a.Waveform==detail&&b.Waveform==null&&a.TimeMap==null&&b.TimeMap==null&&a.Markers?.Count==0,"Pending next-pair analysis shows actual A only and clears old timing maps and markers");
         Check(Math.Abs(a.Progress*300000-30000)<2,"Current A retains the audible output clock while the next transition is still preparing");actualPosition=null;
+        var remoteB=new WaveformData{DurationMs=210000,Columns=[new(.8f,.2f,.7f),new(.6f,.1f,.5f)]};
+        editor.ShowSnapshot(snapshot with{Room=room with{Queue=[room.Queue[0],room.Queue[1] with{TrackId=-42}]},Transition=transition with{Plan=p with{Key="remote-pair",NextTrackId=-42},DetailB=remoteB}});
+        Check(ReferenceEquals(a.Waveform,detail)&&ReferenceEquals(b.Waveform,remoteB)&&b.Markers!.Any(m=>m.Id=="incoming"),"A shared remote pair with a display-only next ID shows distinct A/B waveforms and incoming markers");
         editor.ShowSnapshot(null);Check(!editor.IsVisible,"Solo or a non-DJ mode hides the additional editor");window.Close();
         var clippedWave=new WaveformView{Progress=.45};clippedWave.SetViewport(.5,.5);
         var gutter=new Grid{ColumnDefinitions=new("80,*")};gutter.Children.Add(new Border{Background=Avalonia.Media.Brushes.Magenta});Grid.SetColumn(clippedWave,1);gutter.Children.Add(clippedWave);

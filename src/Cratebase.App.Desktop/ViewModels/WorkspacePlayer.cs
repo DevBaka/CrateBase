@@ -66,6 +66,7 @@ public sealed partial class WorkspacePlayer : ObservableObject, IDisposable
     partial void OnVolumeChanged(double value) => _audio.Volume=(float)(value/100*studioGain);
     public async Task PlayAsync(Track track,IReadOnlyList<Track> queue)
     {
+        roomNativeFallback=false;
         if(roomControl!=null){await roomControl("leave",null);roomControl=null;roomPath=null;}
         _continuation=null;_shufflePlayed.Clear();
         var snapshot=queue.ToArray();var index=Array.FindIndex(snapshot,t=>t.Id==track.Id);

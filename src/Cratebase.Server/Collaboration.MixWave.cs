@@ -5,7 +5,7 @@ namespace Cratebase.Server;
 public sealed partial class Collaboration
 {
  private async Task HandleMixWaveAsync(HttpContext context,CollabGrant grant,PlaylistNode[] scope){
-  if(!grant.Rights.Stream||!grant.Rights.ListenTogether)throw new UnauthorizedAccessException();var ct=context.RequestAborted;var key=context.Request.Query["key"].ToString();var lane=context.Request.Query["lane"].ToString();if(lane is not("A" or "B"))throw new ArgumentException("Spur fehlt.");RoomMixResult result;
+  if(!grant.Rights.Stream||!grant.Rights.ListenTogether)throw new UnauthorizedAccessException();var ct=context.RequestAborted;if(await ProxyTransitionRouteAsync(context,grant,ct))return;var key=context.Request.Query["key"].ToString();var lane=context.Request.Query["lane"].ToString();if(lane is not("A" or "B"))throw new ArgumentException("Spur fehlt.");RoomMixResult result;
   await roomGate.WaitAsync(ct);try{if(!rooms.TryGetValue(grant.RootId,out var room)||room.MixJob?.IsCompletedSuccessfully!=true||room.MixJob.Result.Info.Key!=key)throw new KeyNotFoundException("Übergang gewechselt.");result=room.MixJob.Result;}finally{roomGate.Release();}
   await ListeningTrack(result.Info.TrackId,grant,scope,ct);await ListeningTrack(result.Info.NextTrackId,grant,scope,ct);
   var duration=lane=="A"?result.DurationA:result.DurationB;var detail=lane=="A"?result.DetailA:result.DetailB;var peaks=lane=="A"?result.WaveA:result.WaveB;

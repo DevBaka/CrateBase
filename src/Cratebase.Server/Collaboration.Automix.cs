@@ -141,6 +141,13 @@ public sealed partial class Collaboration
     {
         if(!grant.Rights.Stream||!grant.Rights.ListenTogether)throw new UnauthorizedAccessException();
         var ct=context.RequestAborted;
+        if(await ProxyTransitionRouteAsync(context,grant,ct))return;
+        if(context.Request.Path=="/api/collab/v1/automix"&&context.Request.Query["desktop"]=="1")
+        {
+            var transition=await ReadLiveTransitionAsync(grant.RootId,ct);
+            if(transition.Plan is {} plan){await ListeningTrack(plan.TrackId,grant,scope,ct);await ListeningTrack(plan.NextTrackId,grant,scope,ct);}
+            await context.Response.WriteAsJsonAsync(transition,ct);return;
+        }
         await roomGate.WaitAsync(ct);
         RoomMixResult? result=null;RoomMixInfo? active=null;string status="Automix aus";string style="off";
         LiveDjSettings? djSettings=null;bool awaitingApproval=false;

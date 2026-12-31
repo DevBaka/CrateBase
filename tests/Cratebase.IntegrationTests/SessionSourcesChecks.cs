@@ -166,6 +166,7 @@ internal static class SessionSourcesChecks
         Check(cacheRoot.SessionCache&&File.Exists(file)&&cached.Title==remote.Title,"Solo remote playback obtains real audio in a private session cache with correct metadata");
         Check((await guest.Query.TotalsAsync(new(new(LibraryTargetKind.Collection,"All")))).Count==0&&!(await guest.Store.ReadAsync()).ImportedTracks.Any(),"Listening does not populate the user's library, import originals or set own tags");
         Check((await guest.Store.PreparePeerAudioAsync(peer,remote)).Id==cached.Id,"Repeated playback reuses the same private cache record");
+        Check((await guest.Store.PreparePeerAudioAsync(peer,remote with{DurationMs=4000})).Id==cached.Id,"A room's effective mix-end duration does not invalidate prefetched audio of the same original file");
         LibVLCSharp.Shared.Core.Initialize();using(var audio=new Cratebase.Audio.LibVlcAudioPlayer())
         {audio.Volume=0;audio.Load(file);audio.Play();var end=DateTime.UtcNow.AddSeconds(10);while(audio.Position.TotalMilliseconds<200&&DateTime.UtcNow<end)await Task.Delay(50);Check(audio.Position.TotalMilliseconds>=200,"A laptop with no originals actually decodes and plays the cached remote audio");}
         var wave=await new Cratebase.Analysis.FfmpegWaveformGenerator(host.Settings.FfmpegPath,256).GenerateAsync(file);
@@ -173,9 +174,26 @@ internal static class SessionSourcesChecks
         var localRoot=await guest.Store.LocalSessionRootAsync(joined.Peer!);
         await host.Server.SetListeningModeAsync(true,true,selectedRoot:collection.RootId);
         await host.Store.PublishSessionChoicesAsync(collection.RootId,new(host.Address.Port,[host.Address.ToString()]),[new(LibraryTargetKind.Directory,"Music",Path:folder)]);
+        var sourcePeers=(System.Collections.Concurrent.ConcurrentDictionary<Guid,CollabConnection>)typeof(Collaboration).GetField("SessionPeers",System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic)!.GetValue(guest.Store)!;
+        var offered=sourcePeers.Values.First(p=>p.Cached?.HostId==peer.Cached?.HostId&&p.Cached?.RootId==peer.Cached?.RootId);
+        sourcePeers[offered.Id]=offered with{Key=peer.Key}; // stale read-only route from another invitation
         await guest.Server.PlayRemoteSourceAsync(peer,id,peer.Cached!.RootId,"",0);
         var room=await guest.Server.ReadListeningRoomAsync(localRoot);
         Check(room.Playing&&room.Track?.Title==remote.Title&&room.Track.Id>0,"Remote double-click starts the authoritative shared room and projects a playable local cache identity");
+        Check(sourcePeers[offered.Id].Key==joined.Peer!.Key,"Remote double-click repairs a stale source route using the selected room authority, without granting library controls");
+        try{await client.RoomAsync(peer);throw new Exception("Library invitation gained room controls");}catch(UnauthorizedAccessException){}
+        Check(true,"The folder invitation remains read-only after routing a shared play command");
+        var localOffers=(SessionSource[])typeof(Collaboration).GetMethod("LocalSessionSources",System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic)!.Invoke(guest.Store,[localRoot])!;
+        var publication=JsonSerializer.SerializeToElement(new SessionSourcePost((await guest.Store.ReadAsync()).HostId,guest.Store.ParticipantName,localOffers));
+        var reconnectKey=await host.Store.InviteAsync(collection.RootId,"Reconnected room",new(Stream:true,ListenTogether:true),DateTime.UtcNow.AddHours(1),true,encrypted:true);
+        var reconnect=await client.OpenSessionSourceAsync(new(host.Address.ToString(),reconnectKey,Encrypted:true));
+        using(var renewed=await client.ForwardSessionAsync(reconnect,"session-sources",HttpMethod.Post,publication,null,default))Check(renewed.IsSuccessStatusCode,"A second valid invitation to the same room renews identical sources without a spurious permission failure");
+        await client.RefreshSessionSourcesNowAsync(joined.Peer!);
+        var separate=await host.Store.CreateAsync("Unrelated room");await host.Store.EnableSharedAsync(separate.RootId,Path.Combine(host.Directory,"separate"));
+        var separateKey=await host.Store.InviteAsync(separate.RootId,"Other room",new(Stream:true,ListenTogether:true),DateTime.UtcNow.AddHours(1),true,encrypted:true);
+        var other=await client.OpenSessionSourceAsync(new(host.Address.ToString(),separateKey,Encrypted:true));
+        try{using var denied=await client.ForwardSessionAsync(other,"session-sources",HttpMethod.Post,publication,null,default);throw new Exception("Source moved between unrelated rooms");}catch(UnauthorizedAccessException){}
+        Check(true,"An unrelated room still cannot claim the same source identity");
         var hostOutput=await guest.Store.ReadHostRoom(new StreamCache(Path.Combine(guest.Directory,"cache")),guest.Settings,CancellationToken.None);
         Check(hostOutput?.Track?.Title==remote.Title&&File.Exists(hostOutput?.Path),"Shared desktop output has actual audio even when no collection mirror contains this song");
         var paused=await guest.Server.ReadListeningRoomAsync(localRoot,new("pause",room.Revision,Guid.NewGuid()));
@@ -186,6 +204,60 @@ internal static class SessionSourcesChecks
         var limitedGrant=(await host.Store.ReadAsync()).Grants.Single(g=>g.KeyHash==Collaboration.Hash(key));await host.Store.RevokeAsync(limitedGrant.Id);
         try{await guest.Store.PreparePeerAudioAsync(limited,remote);throw new Exception("Revoked playback used the cache");}catch(UnauthorizedAccessException){}
         Check(true,"A cached copy never bypasses a revoked remote playback invitation");
+    }
+    public static async Task RunRemoteTransitionAsync()
+    {
+        await using var host=await Fixture.Create();await using var guest=await Fixture.Create();
+        var group=await host.Store.CreateAsync("Shared Collection");await host.Store.EnableSharedAsync(group.RootId,Path.Combine(host.Directory,"collection"));
+        var folder=Path.Combine(host.Directory,"Music");Directory.CreateDirectory(folder);
+        var a=await AddTone(host,folder,"Outgoing",220,60);var b=await AddTone(host,folder,"Incoming",330,60);
+        var setup=await host.Server.CreatePcHostAsync(host.Address.ToString(),"Host",[(await host.Server.PcShareChoicesAsync()).Single(c=>c.Target.Path==folder).Key]);
+        await host.Server.SetListeningModeAsync(true,true,selectedRoot:group.RootId);
+        await host.Server.PlayListeningSourceAsync(a,new(new(LibraryTargetKind.Directory,"Music",Path:folder)));
+        await host.Server.QueueLiveTracksAsync(group.RootId,[b],new(new(LibraryTargetKind.Directory,"Music",Path:folder)));
+        var joined=await guest.Server.JoinPcHostAsync(setup.Invitation!,"Viewer",["personal"],collectionDirectory:Path.Combine(guest.Directory,"collection"));
+        var localRoot=await guest.Store.LocalSessionRootAsync(joined.Peer!);var ownerRoom=await host.Server.ReadListeningRoomAsync(group.RootId);
+        var room=((System.Collections.IDictionary)typeof(Collaboration).GetField("rooms",System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic)!.GetValue(host.Store)!)[group.RootId]!;
+        void Set(string field,object value)=>room.GetType().GetField(field)!.SetValue(room,value);
+        var key=new string('A',64);var markers=new RoomMixMarkers(40000,48000,55000,0);
+        var plan=new RoomMixInfo(key,b,markers,1,"genre","Remote waveform fixture",a,BpmA:120,BpmB:120,BeatSyncVerified:true);
+        float[][] wa=[[.11f,.22f,.33f],[.22f,.11f,.12f]];float[][] wb=[[.44f,.55f,.77f],[.55f,.44f,.66f]];
+        WaveformData Detail(float[][] p)=>new(){DurationMs=60000,Columns=p.Select(c=>new WaveformColumn(c[0],c[1],c[2])).ToArray()};
+        Set("MixStyle","genre");Set("MixNext",b);Set("MixKey",key);Set("MixActive",true);Set("ContinuityEntry",ownerRoom.Queue[ownerRoom.Index].Id);
+        Set("MixJob",Task.FromResult(new RoomMixResult(plan,Path.Combine(folder,"Outgoing.wav"),wa,wb,60000,60000,Detail(wa),Detail(wb))));
+        var snapshot=await guest.Server.ReadListeningRoomAsync(localRoot);var transition=await guest.Server.ReadLiveTransitionAsync(localRoot);
+        var next=snapshot.Queue.Skip(snapshot.Index+1).First();
+        Check(snapshot.Track?.Id>0&&transition.Plan?.TrackId==snapshot.Track.Id,"Shared transition identity matches the local playing track");
+        var warmDeadline=DateTime.UtcNow.AddSeconds(20);
+        while(snapshot.NextTrack==null&&DateTime.UtcNow<warmDeadline){await Task.Delay(100);snapshot=await guest.Server.ReadListeningRoomAsync(localRoot);}
+        next=snapshot.Queue.Skip(snapshot.Index+1).First();transition=await guest.Server.ReadLiveTransitionAsync(localRoot);
+        Check(snapshot.NextTrack?.Id>0&&next.TrackId==snapshot.NextTrack.Id&&transition.Plan?.NextTrackId==next.TrackId,"The actual incoming audio is prefetched before the mix ends and its identity matches both waveform lanes");
+        var cachedIncoming=await guest.Tracks.GetByIdAsync(next.TrackId);var incomingRoot=(await guest.Roots.GetAllAsync()).Single(r=>r.Id==cachedIncoming!.LibraryRootId);
+        Check(incomingRoot.SessionCache&&File.Exists(Path.Combine(incomingRoot.Path,cachedIncoming!.RelativePath)),"Incoming source is ready in the private playback cache before handoff");
+        var output=await guest.Store.ReadHostRoom(new StreamCache(Path.Combine(guest.Directory,"cache")),guest.Settings,CancellationToken.None);
+        Check(output?.Continuation?.AtPositionMs==markers.StartMs,"The rendered mix is scheduled while outgoing audio is still playing");
+        var authoritative=await host.Server.ReadListeningRoomAsync(group.RootId);
+        await host.Server.ReadListeningRoomAsync(group.RootId,new("seek",authoritative.Revision,Guid.NewGuid(),PositionMs:50000));
+        output=await guest.Store.ReadHostRoom(new StreamCache(Path.Combine(guest.Directory,"cache")),guest.Settings,CancellationToken.None);
+        Check(output?.Continuation is {} handoff&&handoff.Path==Path.Combine(incomingRoot.Path,cachedIncoming!.RelativePath)&&handoff.AtPositionMs==markers.EndMs&&handoff.PositionMs==15000,"During the mix the decoder schedules the prefetched incoming source at mix-end with its exact continued source position");
+        authoritative=await host.Server.ReadListeningRoomAsync(group.RootId);
+        await host.Server.ReadListeningRoomAsync(group.RootId,new("seek",authoritative.Revision,Guid.NewGuid(),PositionMs:0));
+        Check(transition.WaveA[0][0]==.11f&&transition.WaveB[0][2]==.77f&&transition.DetailA?.Columns[0].Low==.11f&&transition.DetailB?.Columns[0].High==.77f,"Both distinct RGB waveforms, full detail and transition markers arrive from the host");
+        var again=await guest.Server.ReadLiveTransitionAsync(localRoot);
+        Check(ReferenceEquals(transition.DetailB,again.DetailB),"Repeated desktop polls reuse detailed waveform data while refreshing host status");
+        Check(File.Exists(await guest.Server.LivePreviewFileAsync(localRoot,key)),"The remote studio can prepare the same host transition for local headphone preview");
+        var token=await guest.Store.InviteAsync(localRoot,"Browser",new(Stream:true,ListenTogether:true),DateTime.UtcNow.AddHours(1),true,encrypted:true);
+        using var browser=new CollaborationClient(guest.Store,guest.Tracks,guest.Roots,guest.Lists);var peer=await browser.OpenSessionSourceAsync(new(guest.Address.ToString(),token,Encrypted:true));
+        var browserView=await browser.ReadTransitionAsync(peer);
+        Check(browserView.Plan?.NextTrackId==next.TrackId&&browserView.WaveB[0][2]==.77f,"Authenticated browser/peer transition requests also forward the second waveform");
+        using(var response=await browser.ForwardSessionAsync(peer,$"automix-wave?key={key}&lane=B&from=0&to=60000",HttpMethod.Get,null,null,default))
+        {using var wave=JsonDocument.Parse(await response.Content.ReadAsStringAsync());Check(wave.RootElement.GetProperty("wave").GetArrayLength()==2048,"Zoomed incoming-waveform requests reach the authoritative host");}
+        var adjusted=markers with{TradeMs=49000};
+        await guest.Server.ReadListeningRoomAsync(localRoot,new("markers",0,Guid.NewGuid(),snapshot.Track!.Id,Markers:adjusted,ExpectedNextTrackId:next.TrackId));
+        Check(((RoomMixMarkers?)room.GetType().GetField("Markers")!.GetValue(room))?.TradeMs==49000,"Remote marker edits translate display identities back to the exact host pair");
+        var invitation=CollabPairing.Decode(setup.Invitation!);var grant=(await host.Store.ReadAsync()).Grants.Single(g=>g.KeyHash==Collaboration.Hash(invitation.Key));await host.Store.RevokeAsync(grant.Id);
+        try{await guest.Server.ReadLiveTransitionAsync(localRoot);throw new Exception("Revoked transition served from cache");}catch(UnauthorizedAccessException){}
+        Check(true,"Revoking access also blocks cached transition waveforms");
     }
     private static async Task CheckStorageAsync()
     {
@@ -235,10 +307,10 @@ internal static class SessionSourcesChecks
         Check((await f.Roots.GetAllAsync()).Count==rootCount&&(await f.Tracks.GetByIdAsync(id))!.Dark&&f.Server.PcFolderIndexes.Single().Progress.FilesUnchanged==1,"Incremental subfolder scan reuses the imported root and preserves track IDs and own tags without duplicate rows");
         f.Server.PausePcFolderIndexes();
     }
-    private static async Task<long> AddTone(Fixture f,string directory,string title,int hz)
+    private static async Task<long> AddTone(Fixture f,string directory,string title,int hz,int seconds=8)
     {
-        var file=Path.Combine(directory,title+".wav");using(var writer=new BinaryWriter(File.Create(file))){var samples=44100*8;writer.Write("RIFF"u8);writer.Write(36+samples*2);writer.Write("WAVEfmt "u8);writer.Write(16);writer.Write((short)1);writer.Write((short)1);writer.Write(44100);writer.Write(88200);writer.Write((short)2);writer.Write((short)16);writer.Write("data"u8);writer.Write(samples*2);for(var i=0;i<samples;i++)writer.Write((short)(Math.Sin(i*2*Math.PI*hz/44100)*200));}
-        var root=await f.Roots.AddOrGetAsync(directory,Path.GetFileName(directory));return await f.Tracks.UpsertAsync(new(){LibraryRootId=root.Id,RelativePath=Path.GetFileName(file),Title=title,Artist="Participant",GenreRaw="Techno",DurationMs=8000,Format="wav",FileSizeBytes=new FileInfo(file).Length,FileModifiedAtUtc=File.GetLastWriteTimeUtc(file)});
+        var file=Path.Combine(directory,title+".wav");using(var writer=new BinaryWriter(File.Create(file))){var samples=44100*seconds;writer.Write("RIFF"u8);writer.Write(36+samples*2);writer.Write("WAVEfmt "u8);writer.Write(16);writer.Write((short)1);writer.Write((short)1);writer.Write(44100);writer.Write(88200);writer.Write((short)2);writer.Write((short)16);writer.Write("data"u8);writer.Write(samples*2);for(var i=0;i<samples;i++)writer.Write((short)(Math.Sin(i*2*Math.PI*hz/44100)*200));}
+        var root=await f.Roots.AddOrGetAsync(directory,Path.GetFileName(directory));return await f.Tracks.UpsertAsync(new(){LibraryRootId=root.Id,RelativePath=Path.GetFileName(file),Title=title,Artist="Participant",GenreRaw="Techno",DurationMs=seconds*1000,Format="wav",FileSizeBytes=new FileInfo(file).Length,FileModifiedAtUtc=File.GetLastWriteTimeUtc(file)});
     }
     private static void Check(bool condition,string text){if(!condition)throw new Exception(text);Console.WriteLine("PASS: "+text);}
 }

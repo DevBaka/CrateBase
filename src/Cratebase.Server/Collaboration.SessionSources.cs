@@ -118,7 +118,18 @@ public sealed partial class Collaboration
             }
             var retained=prepared.Select(p=>p.Source.Id).ToHashSet();
             foreach(var old in sessionSources.Where(p=>p.Value.Grant==grant.Id&&!retained.Contains(p.Key)))sessionSources.TryRemove(old.Key,out _);
-            foreach(var item in prepared){if(sessionSources.TryGetValue(item.Source.Id,out var collision)&&collision.Grant!=grant.Id)throw new UnauthorizedAccessException();if(sessionSources.Count>=128&&!sessionSources.ContainsKey(item.Source.Id))throw new ArgumentException("Zu viele Session-Freigaben.");sessionSources[item.Source.Id]=item;}
+            foreach(var item in prepared)
+            {
+                if(sessionSources.TryGetValue(item.Source.Id,out var collision)&&collision.Grant!=grant.Id)
+                {
+                    // Reconnecting the same participant can leave two valid room
+                    // invitations. Only an identical source capability in the same
+                    // room may be renewed through either invitation.
+                    if(collision.Root!=grant.RootId||collision.Source.HostId!=item.Source.HostId||collision.Source.Invitation.Key!=item.Source.Invitation.Key||collision.Source.Invitation.Address!=item.Source.Invitation.Address)throw new UnauthorizedAccessException();
+                    sessionSources[item.Source.Id]=item with{Grant=collision.Grant};continue;
+                }
+                if(sessionSources.Count>=128&&!sessionSources.ContainsKey(item.Source.Id))throw new ArgumentException("Zu viele Session-Freigaben.");sessionSources[item.Source.Id]=item;
+            }
         }
         else if(!HttpMethods.IsGet(context.Request.Method)){context.Response.StatusCode=405;return;}
         await RenewSessionSourcesAsync(grant.RootId,ct);await context.Response.WriteAsJsonAsync(SessionSources(grant.RootId),ct);

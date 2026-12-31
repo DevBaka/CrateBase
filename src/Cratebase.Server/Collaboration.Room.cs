@@ -5,7 +5,7 @@ using Microsoft.AspNetCore.Http;
 namespace Cratebase.Server;
 
 public sealed record CollabRoomEntry(Guid Id,long TrackId,string AddedBy,string Title="",string Artist="",string? ContentHash=null,bool Automatic=false);
-public sealed record CollabRoomState(long Revision,CollabRoomEntry[] Queue,int Index,bool Playing,double PositionMs,DateTime ServerUtc,string ChangedBy,CollabTrack? Track,string PlaybackMode="order",RoomMixInfo? Mix=null,string MixStyle="off",bool HostPlaybackAvailable=false,bool HostPlayback=false,bool LinkDownloadsAvailable=false,Guid? HistorySessionId=null,ShufflePreferences? ShufflePreferences=null,string? MixStatus=null,long? RootId=null,string? ContinuousAudioKey=null,double? AudioPositionMs=null);
+public sealed record CollabRoomState(long Revision,CollabRoomEntry[] Queue,int Index,bool Playing,double PositionMs,DateTime ServerUtc,string ChangedBy,CollabTrack? Track,string PlaybackMode="order",RoomMixInfo? Mix=null,string MixStyle="off",bool HostPlaybackAvailable=false,bool HostPlayback=false,bool LinkDownloadsAvailable=false,Guid? HistorySessionId=null,ShufflePreferences? ShufflePreferences=null,string? MixStatus=null,long? RootId=null,string? ContinuousAudioKey=null,double? AudioPositionMs=null,CollabTrack? NextTrack=null);
 public sealed record CollabRoomCommand(string Action,long Revision,Guid Operation,long? TrackId=null,Guid? EntryId=null,double? PositionMs=null,string? PlaybackMode=null,string? MixStyle=null,RoomMixMarkers? Markers=null,long? ExpectedNextTrackId=null,string? OutputDevice=null,ShufflePreferences? ShufflePreferences=null,LiveDjSettings? DjSettings=null,string? ExpectedMixKey=null,Guid? ClientId=null,string? ActorName=null);
 
 public sealed partial class Collaboration
@@ -50,8 +50,9 @@ public sealed partial class Collaboration
         var groupState=await ReadAsync(ct);var group=groupState.Collections.FirstOrDefault(c=>c.RootId==grant.RootId&&c.Shared);
         if(group!=null&&groupState.GroupOwners.TryGetValue(group.Id,out var owner)&&owner!=groupState.HostId)
         {
-            var connection=groupState.Connections.LastOrDefault(p=>p.Cached?.HostId==owner&&groupState.Mirrors.Any(m=>m.CollectionId==group.Id&&m.PeerId==p.Id))??throw new InvalidOperationException("Gemeinsamer Hörraum-Besitzer nicht verbunden.");
+            var connection=await SharedRoomOwnerAsync(grant.RootId,ct)??throw new InvalidOperationException("Gemeinsamer Hörraum-Besitzer nicht mit Hörraum-Zugang verbunden.");
             using var client=new CollaborationClient(this,tracks,roots,playlists);
+            if(command?.Action=="markers")command=command with{TrackId=command.TrackId is {} current?PeerSourceId(connection,current):null,ExpectedNextTrackId=command.ExpectedNextTrackId is {} next?PeerSourceId(connection,next):null};
             if(command?.Action is "play" or "enqueue")
             {
                 if(command.TrackId is not {} localId)throw new ArgumentException("Track fehlt.");await ListeningTrack(localId,grant,scope,ct);
@@ -70,13 +71,22 @@ public sealed partial class Collaboration
                 usePlaybackCache=existingRoot==null||!File.Exists(LibraryServer.ContainedPath(existingRoot.Path,localCopy!.RelativePath));
                 if(usePlaybackCache)await PreparePeerAudioAsync(connection,audible,ct);
             }
-            long LocalId(long remote,string? hash){var own=hash==null?0:groupState.SharedFiles.GetValueOrDefault(group.Id.ToString("N")+":"+hash);return own>0&&!(usePlaybackCache&&remote==shared.Track?.Id)?own:peerAudioTracks.GetValueOrDefault((connection.Id,remote));}
+            long LocalId(long remote,string? hash){var own=hash==null?0:groupState.SharedFiles.GetValueOrDefault(group.Id.ToString("N")+":"+hash);return PeerPresentationId(connection,remote,own>0&&!(usePlaybackCache&&remote==shared.Track?.Id)?own:0);}
+            // Analysis candidates can change repeatedly. Prefetch the accepted
+            // mix partner, ordinary next song, or the final near-end fallback.
+            if(shared.Mix!=null||shared.MixStyle=="off"||shared.Track?.DurationMs-shared.PositionMs<30000)WarmPeerNext(connection,shared.NextTrack);
+            Track? cachedNext=null;
+            if(shared.NextTrack is {} nextRemote&&peerAudioTracks.TryGetValue((connection.Id,nextRemote.Id),out var nextId))
+            {
+                cachedNext=await tracks.GetByIdAsync(nextId,ct);
+                if(cachedNext!=null)await RegisterPeerPlaybackScopeAsync(cachedNext,grant,ct);
+            }
             var queue=shared.Queue.Select(e=>e with{TrackId=LocalId(e.TrackId,e.ContentHash)}).ToArray();
             var playing=shared.Track is {} incoming?LocalId(incoming.Id,incoming.ContentHash):0;
             var local=playing>0?await tracks.GetByIdAsync(playing,ct):null;
             if(local!=null&&peerAudioTracks.Values.Contains(local.Id))await RegisterPeerPlaybackScopeAsync(local,grant,ct);
             if(shared.Mix is {} remoteMix)try{await PreparePeerMixAsync(grant.RootId,connection,remoteMix,ct);}catch(Exception ex) when(ex is HttpRequestException or IOException or KeyNotFoundException){/* Keep original audio available if the remote mix has just expired. */}
-            await context.Response.WriteAsJsonAsync(shared with{RootId=grant.RootId,Queue=queue,Track=local==null?null:SharedDto(local,groupState),ContinuousAudioKey=null},ct);return;
+            await context.Response.WriteAsJsonAsync(shared with{RootId=grant.RootId,Queue=queue,Track=local==null?null:SharedDto(local,groupState),Mix=shared.Mix is {} m?m with{TrackId=LocalId(m.TrackId,null),NextTrackId=LocalId(m.NextTrackId,null)}:null,ContinuousAudioKey=null,NextTrack=cachedNext==null?null:SharedDto(cachedNext,groupState)},ct);return;
         }
         await roomGate.WaitAsync(ct);
         try
@@ -225,10 +235,13 @@ public sealed partial class Collaboration
             var mixStatus=room.MixStyle=="off"?"Automix aus":room.MixError??(room.MixJob?.IsFaulted==true?"Keine Überblendung: "+room.MixJob.Exception!.GetBaseException().Message:room.MixActive?"Überblendung bereit":needsReview?room.DjSettings.RunsAutonomously&&room.Mode=="dj"?"DJ-Automatik: ungeeigneter langer Mix; Alternative oder kurzer Ausweichübergang wird vorbereitet":"Keine automatische Überblendung: Sync/Übergang muss geprüft und freigegeben werden":room.MixJob?.IsCompletedSuccessfully==true?"Analyse zu spät fertig – nächster Start nutzt sie":room.MixJob!=null?"Übergang wird analysiert und vorbereitet":track==null&&room.Source?.Exhausted==true?"Keine weiteren passenden erreichbaren Tracks in der gewählten Quelle.":"Nächsten Track einreihen oder automatisch weiter aktivieren");
             if(room.DjSettings.UseLocalAi)mixStatus+=" · "+(room.AdvisorTask?.IsFaulted==true?room.AdvisorTask.Exception!.GetBaseException().Message:room.AdvisorTask?.IsCanceled==true?"KI abgebrochen; Metadaten-Auswahl aktiv":room.AdvisorTask?.IsCompletedSuccessfully==true?"KI-Auswahl geprüft":room.AdvisorTask!=null?"KI-Vorauswahl läuft; Musik läuft weiter":"KI für nächsten Track aktiviert");
             if(room.MixSelectionNote!=null)mixStatus+=" · "+room.MixSelectionNote;
+            CollabTrack? nextDto=null;
+            if(room.Index>=0&&room.Index+1<room.Queue.Count)
+                try{nextDto=SharedDto(await ListeningTrack(room.Queue[room.Index+1].TrackId,grant,scope,ct),current);}catch(KeyNotFoundException){}
             // Source resolution and preparation can take time; publish position and timestamp from the same fresh clock sample.
             now=DateTime.UtcNow;
             await SaveRoomResume(grant.RootId,room,command!=null);
-            await context.Response.WriteAsJsonAsync(new CollabRoomState(room.Revision,room.Queue.ToArray(),room.Index,room.Playing,room.Position(now),now,room.ChangedBy,track==null?null:SharedDto(track,current) with{DurationMs=checked((int)EffectiveDuration())},room.Mode,room.MixActive&&room.MixJob?.IsCompletedSuccessfully==true?room.MixJob.Result.Info:null,room.MixStyle,settings.AllowHostRoomPlayback,HostRoomRoot==grant.RootId,settings.AllowListeningDownloads&&grant.Rights.QueueLinks,room.HistorySessionId,room.Preferences,mixStatus,grant.RootId,settings.ContinuousRoomAudioEnabled&&room.MixStyle!="off"?room.AudioSessionId.ToString("N"):null,room.AudioOffsetMs+room.Position(now)),ct);
+            await context.Response.WriteAsJsonAsync(new CollabRoomState(room.Revision,room.Queue.ToArray(),room.Index,room.Playing,room.Position(now),now,room.ChangedBy,track==null?null:SharedDto(track,current) with{DurationMs=checked((int)EffectiveDuration())},room.Mode,room.MixActive&&room.MixJob?.IsCompletedSuccessfully==true?room.MixJob.Result.Info:null,room.MixStyle,settings.AllowHostRoomPlayback,HostRoomRoot==grant.RootId,settings.AllowListeningDownloads&&grant.Rights.QueueLinks,room.HistorySessionId,room.Preferences,mixStatus,grant.RootId,settings.ContinuousRoomAudioEnabled&&room.MixStyle!="off"?room.AudioSessionId.ToString("N"):null,room.AudioOffsetMs+room.Position(now),nextDto),ct);
         }
         finally{roomGate.Release();}
     }

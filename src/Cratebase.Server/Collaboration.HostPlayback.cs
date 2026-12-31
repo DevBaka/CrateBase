@@ -22,13 +22,16 @@ public sealed partial class Collaboration
             finally{roomGate.Release();}
         }
         if(response.Track==null||response.Index<0||response.Index+1>=response.Queue.Length)return null;
+        // A prefetched file is only a cache. The owner must still confirm that
+        // the queued source is authorized in the current room snapshot.
+        if(response.NextTrack==null&&await SharedRoomOwnerAsync(grant.RootId,ct)!=null)return null;
         try
         {
             var next=await ListeningTrack(response.Queue[response.Index+1].TrackId,grant,await AccessScopeAsync(grant,ct),ct);
             var root=(await roots.GetAllAsync(ct)).FirstOrDefault(r=>r.Id==next.LibraryRootId);if(root==null)return null;
             var path=LibraryServer.ContainedPath(root.Path,next.RelativePath);if(!File.Exists(path))return null;
             var mix=response.Mix;var position=mix==null?0:mix.Markers.IncomingMs+(mix.Markers.EndMs-mix.Markers.StartMs)*mix.Tempo;
-            return new(path,response.Track.DurationMs,position);
+            return new(path,mix?.Markers.EndMs??response.Track.DurationMs,position);
         }
         catch(KeyNotFoundException){return null;}
     }

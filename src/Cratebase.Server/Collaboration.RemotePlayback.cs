@@ -12,6 +12,26 @@ public sealed partial class Collaboration
     private readonly ConcurrentDictionary<(long Root,string Key),string> peerMixFiles=new();
     private readonly SemaphoreSlim peerAudioGate=new(1,1);
     private readonly SemaphoreSlim peerMixGate=new(1,1);
+    private readonly object peerWarmGate=new();
+    private readonly Dictionary<(Guid Peer,long Track),(Task Task,DateTime Started)> peerWarmups=[];
+    private void WarmPeerNext(CollabConnection peer,CollabTrack? next)
+    {
+        if(next==null||peerAudioTracks.ContainsKey((peer.Id,next.Id)))return;
+        lock(peerWarmGate)
+        {
+            var identity=(peer.Id,next.Id);
+            if(peerWarmups.TryGetValue(identity,out var existing)&&(!existing.Task.IsCompleted||DateTime.UtcNow-existing.Started<TimeSpan.FromSeconds(5)))return;
+            foreach(var old in peerWarmups.Where(p=>p.Value.Task.IsCompleted).Select(p=>p.Key).ToArray())peerWarmups.Remove(old);
+            if(peerWarmups.Count>=4)return;
+            // Download while A/mix is playing, never from the audio callback or
+            // the room status poll. PreparePeerAudio owns a bounded timeout/cache.
+            peerWarmups[identity]=(Task.Run(async()=>
+            {
+                try{await PreparePeerAudioAsync(peer,next);}
+                catch(Exception ex) when(ex is IOException or HttpRequestException or UnauthorizedAccessException or KeyNotFoundException or OperationCanceledException){/* Retry on a later room poll; current audio stays untouched. */}
+            }),DateTime.UtcNow);
+        }
+    }
 
     // Streaming permission is sufficient. This is a private, replaceable playback cache,
     // not an original download, personal tag or collection import.
@@ -20,7 +40,9 @@ public sealed partial class Collaboration
         if(peer.Cached?.Rights.Stream!=true)throw new UnauthorizedAccessException("Diese Quelle erlaubt keine Wiedergabe.");
         using var deadline=CancellationTokenSource.CreateLinkedTokenSource(ct);deadline.CancelAfter(TimeSpan.FromMinutes(3));ct=deadline.Token;
         using var client=new CollaborationClient(this,tracks,roots,playlists);
-        var identity=$"{peer.Cached.HostId:N}|{peer.Cached.RootId}|{remote.Id}|{remote.ContentHash}|{remote.DurationMs}|{remote.Bytes}";
+        // A room exposes its effective mix-end as duration. That presentation
+        // change must not invalidate an already prefetched copy of the same file.
+        var identity=$"{peer.Cached.HostId:N}|{peer.Cached.RootId}|{remote.Id}|{remote.ContentHash}|{remote.Bytes}";
         await peerAudioGate.WaitAsync(ct);
         try
         {
@@ -70,21 +92,22 @@ public sealed partial class Collaboration
             finally{if(File.Exists(part))File.Delete(part);}
         }
     }
-    private async Task<string> PreparePeerMixAsync(long root,CollabConnection peer,RoomMixInfo mix,CancellationToken ct)
+    private async Task<string> PreparePeerMixAsync(long root,CollabConnection peer,RoomMixInfo mix,CancellationToken ct,bool preview=false)
     {
-        if(peerMixFiles.TryGetValue((root,mix.Key),out var saved)&&File.Exists(saved))return saved;
+        var cacheKey=mix.Key+(preview?"-preview":"");
+        if(peerMixFiles.TryGetValue((root,cacheKey),out var saved)&&File.Exists(saved))return saved;
         using var deadline=CancellationTokenSource.CreateLinkedTokenSource(ct);deadline.CancelAfter(TimeSpan.FromMinutes(3));ct=deadline.Token;
         await peerMixGate.WaitAsync(ct);
         try
         {
-        if(peerMixFiles.TryGetValue((root,mix.Key),out saved)&&File.Exists(saved))return saved;
+        if(peerMixFiles.TryGetValue((root,cacheKey),out saved)&&File.Exists(saved))return saved;
         var directory=Path.Combine(WebStateDirectory,"remote-playback");Directory.CreateDirectory(directory);
-        var file=Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(peer.Id+"|"+mix.Key)))+".mp3";
+        var file=Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(peer.Id+"|"+cacheKey)))+".mp3";
         var path=LibraryServer.ContainedPath(directory,file);
         using var client=new CollaborationClient(this,tracks,roots,playlists);
-        if(!File.Exists(path))await CopyPeerAudioAsync(await client.RoomMixAsync(peer,mix.Key,ct),path,ct);
+        if(!File.Exists(path))await CopyPeerAudioAsync(await client.RoomMixAsync(peer,mix.Key,ct,preview),path,ct);
         TrimPeerCache(directory,path);
-        peerMixFiles[(root,mix.Key)]=path;return path;
+        peerMixFiles[(root,cacheKey)]=path;return path;
         }
         finally{peerMixGate.Release();}
     }
@@ -97,7 +120,7 @@ public sealed partial class Collaboration
     {
         var current=await ReadAsync(ct);var group=current.Collections.FirstOrDefault(c=>c.RootId==root&&c.Shared);
         if(group==null||!current.GroupOwners.TryGetValue(group.Id,out var owner)||owner==current.HostId)return null;
-        return current.Connections.LastOrDefault(p=>p.Cached?.HostId==owner&&current.Mirrors.Any(m=>m.CollectionId==group.Id&&m.PeerId==p.Id));
+        return current.Connections.LastOrDefault(p=>p.SessionSourceId==null&&p.Cached?.HostId==owner&&p.Cached.Rights.Stream&&p.Cached.Rights.ListenTogether&&current.Mirrors.Any(m=>m.CollectionId==group.Id&&m.PeerId==p.Id));
     }
     private async Task RegisterPeerPlaybackScopeAsync(Track track,CollabGrant target,CancellationToken ct)
     {
@@ -113,10 +136,10 @@ public sealed partial class Collaboration
 }
 public sealed partial class CollaborationClient
 {
-    public Task<HttpResponseMessage> RoomMixAsync(CollabConnection peer,string key,CancellationToken ct=default)
+    public Task<HttpResponseMessage> RoomMixAsync(CollabConnection peer,string key,CancellationToken ct=default,bool preview=false)
     {
         if(key.Length>128||key.Length==0||!key.All(c=>char.IsAsciiLetterOrDigit(c)||c=='-'))throw new ArgumentException("Ungültige Mixkennung.");
-        return Send(peer,"room-mix/"+key+"?bitrate=320",ct);
+        return Send(peer,(preview?"mix-preview/":"room-mix/")+key+"?bitrate=320",ct);
     }
 }
 public sealed partial class LibraryServer
@@ -128,9 +151,7 @@ public sealed partial class LibraryServer
         if(root is {} selected&&await store.SharedRoomOwnerAsync(selected,ct) is {} owner)
         {
             using var client=new CollaborationClient(store,tracks,roots,playlists);
-            await client.RefreshSessionSourcesNowAsync(owner,ct);
-            peer=store.AvailableSessionPeers.FirstOrDefault(p=>p.SessionSourceId!=null&&p.Cached?.HostId==peer.Cached?.HostId&&p.Cached?.RootId==peer.Cached?.RootId)
-                ??throw new IOException("Diese Quelle ist noch nicht für den gemeinsamen Raum freigegeben. Am Host den Musikordner für diese Session freigeben.");
+            peer=await client.ResolveRoomSourceAsync(owner,peer,ct);
         }
         else peer=store.AvailableSessionPeers.FirstOrDefault(p=>p.Cached?.HostId==peer.Cached?.HostId&&p.Cached?.RootId==peer.Cached?.RootId)??peer;
         await store.PlayHomeAssistantRemoteAsync(peer,track,node,search,offset,_cache,activeSettings!,ct);

@@ -6,6 +6,8 @@ public sealed partial class WorkspacePlayer
     private Func<string,double?,Task>? roomControl;private string? roomPath;private bool roomInitialSeek,roomPendingJump,roomManualJump;private double lastRoomPosition;private long lastRoomPoll,lastRoomCorrection,roomPositionedLoad;private bool lastRoomPlaying;
     public bool FollowingRoom=>roomControl!=null;
     private string? roomAudioSession;
+    private bool roomNativeFallback;
+    public bool UsingNativeRoomFallback=>roomNativeFallback;
     public double? LocalRoomPositionMs(long trackId)=>FollowingRoom&&CurrentTrack?.Id==trackId&&_audio is IContinuousRoomAudioPlayer clock?clock.RoomPresentationPositionMs:null;
     private void UpdateRoomClock()
     {
@@ -15,11 +17,13 @@ public sealed partial class WorkspacePlayer
     }
     public void FollowRoom(Track? track,string? path,double positionMs,bool playing,Func<string,double?,Task>? control,DateTime? serverUtc=null,string? sessionKey=null,RoomAudioContinuation? continuation=null)
     {
-        if(control==null){if(roomControl!=null){_waveformRequest?.Cancel();_audio.Stop();roomControl=null;roomPath=null;CurrentTrack=null;_queue=[];_queueIndex=-1;Title="Musik für die eigene Session auswählen";Artist="";Waveform=null;Position=0;Duration=0;OnPropertyChanged(nameof(CurrentTrack));OnPropertyChanged(nameof(CanNext));OnPropertyChanged(nameof(CanPrevious));PlaybackStatus=_audio.State;WaveformStatus="Hörraum verlassen";OnPropertyChanged(nameof(FollowingRoom));}return;}
+        if(control==null){roomNativeFallback=false;if(roomControl!=null){_waveformRequest?.Cancel();_audio.Stop();roomControl=null;roomPath=null;CurrentTrack=null;_queue=[];_queueIndex=-1;Title="Musik für die eigene Session auswählen";Artist="";Waveform=null;Position=0;Duration=0;OnPropertyChanged(nameof(CurrentTrack));OnPropertyChanged(nameof(CanNext));OnPropertyChanged(nameof(CanPrevious));PlaybackStatus=_audio.State;WaveformStatus="Hörraum verlassen";OnPropertyChanged(nameof(FollowingRoom));}return;}
         _continuation=null;roomControl=control;OnPropertyChanged(nameof(FollowingRoom));
         if(track==null||path==null){_waveformRequest?.Cancel();_audio.Stop();roomPath=null;CurrentTrack=null;lastRoomPoll=0;Position=0;Duration=0;Waveform=null;PlaybackStatus=_audio.State;return;}
-        if(_audio is IContinuousRoomAudioPlayer {ContinuousRoomAvailable:true} continuous)
+        if(!roomNativeFallback&&_audio is IContinuousRoomAudioPlayer {ContinuousRoomAvailable:true} continuous)
         {
+            try
+            {
             var changed=CurrentTrack?.Id!=track.Id||roomPath==null;
             if(changed){_queue=[track];_queueIndex=0;CurrentTrack=track;Title=track.DisplayTitle;Artist=track.DisplayArtist;OnPropertyChanged(nameof(CurrentTrack));OnPropertyChanged(nameof(CanNext));OnPropertyChanged(nameof(CanPrevious));Waveform=null;_=LoadRoomWaveformAsync(track);}
             continuous.UpdateRoomSource(path,positionMs,serverUtc??DateTime.UtcNow,playing,roomManualJump||sessionKey!=roomAudioSession);roomManualJump=false;roomAudioSession=sessionKey;roomPath=path;
@@ -28,6 +32,17 @@ public sealed partial class WorkspacePlayer
             if(playing&&_audio.State!=PlaybackState.Playing)_audio.Play();else if(!playing&&_audio.State==PlaybackState.Playing)_audio.Pause();
             lastRoomPoll=System.Diagnostics.Stopwatch.GetTimestamp();lastRoomPosition=positionMs;lastRoomPlaying=playing;
             PlaybackStatus=_audio.State;Duration=track.DurationMs/1000.0;UpdateRoomClock();return;
+            }
+            catch(Exception ex) when(ex is IOException or InvalidOperationException or System.ComponentModel.Win32Exception)
+            {
+                // Room metadata and the output clock are independent of decoded audio.
+                // Keep following the same authoritative room, but stop reopening a broken
+                // PCM pipeline on every poll. The ordinary decoder already supports this file.
+                roomNativeFallback=true;roomPath=null;roomInitialSeek=false;roomAudioSession=null;
+                _audio.Stop();
+                ReportError?.Invoke("Gemeinsamer Audiostream nicht verfügbar; normale Wiedergabe übernimmt: "+ex.Message);
+                OnPropertyChanged(nameof(UsingNativeRoomFallback));
+            }
         }
         if(roomPath!=path||CurrentTrack?.Id!=track.Id)
         {

@@ -70,6 +70,39 @@ Die Quellen-/Präsenzaktualisierung läuft unabhängig von der Audio-Uhr und von
 
 Der **PC-Freigabelink** aus diesem Assistenten verbindet zwei Bibliotheken mit den ausgewählten Quellen. Der **Code unter „Meine Audiogeräte verbinden“** verbindet hingegen einen eigenen Browser beziehungsweise ein eigenes Ausgabegerät zur Fernsteuerung; er ist keine Einladung für einen zweiten Nutzer-PC. Der **Handy-Server-Zugang** ist wiederum ein separater Zugang für die mobile App. Diese Zugänge erfüllen unterschiedliche Aufgaben.
 
+## Übergänge auf dem verbundenen Desktop
+
+Bei aktivem Automix kommen der vorbereitete Übergangsplan und die beiden
+RGB-Waveforms vom zuständigen Raumbesitzer. Der Client ordnet dessen Track-IDs
+seinen lokalen Wiedergabe- und Anzeige-IDs zu. Für die Anzeige von Spur B muss
+der nächste Song noch nicht als lokale Originaldatei vorhanden sein.
+
+Mixstart, Basswechsel und Fade-out werden damit auch auf dem zweiten Desktop
+angezeigt. Zoomdaten, Vorhören und Markeränderungen werden über den bestehenden
+authentifizierten Zugang zum Host weitergeleitet; der Host prüft weiterhin das
+aktuelle Trackpaar und laufende Übergänge. Detaillierte Waveforms werden pro
+Mixschlüssel zwischengespeichert, während kleine Statusabfragen weiterlaufen.
+Der erste Abruf kann je nach Verbindung länger dauern. Solange der Host noch
+keinen Plan vorbereitet hat oder Automix aus ist, gibt es keine fertige zweite
+Übergangswaveform.
+
+Falls der zusätzliche PCM-Decoder für Shared Listening fehlschlägt oder seine
+native Wiedergabeuhr dauerhaft stehen bleibt, übernimmt automatisch der normale
+Dateidecoder für dieselbe Session. Die App meldet diese Ersatzwiedergabe. Die
+Raumsteuerung bleibt verbunden; dies ist keine Umschaltung auf eine eigene Solo-Session.
+
 ## Prüfung
+
+Ein Doppelklick im Remote-Musikordner nutzt im Shared Listening den aktuell
+ausgewählten Hörraum-Zugang. Alte Ordner-Einladungen oder zwischengespeicherte
+Session-Quellen werden nicht als Steuerzugang verwendet. Eine zweite Einladung
+ist dafür nicht nötig; der Ordner muss für diesen Raum freigegeben sein.
+Ordnerfreigaben allein erhalten dadurch keine Hörraum-Steuerrechte.
+
+Der zweite PC lädt den bestätigten Folgetrack während der laufenden Wiedergabe
+in seinen privaten Audiocache. Der Decoder plant nach dem gerenderten Mix die
+Fortsetzung im eingehenden Original an dessen passender Quellposition voraus.
+Eine geänderte angezeigte Mixdauer löst keinen erneuten Download derselben Datei
+aus. Für dieses Vorladen müssen Host und Client den aktualisierten Stand nutzen.
 
 `--pc-connection-checks` prüft zwei isolierte Desktop-Server mit Rückfreigaben ausschließlich über den Host: Ordnerzugriff in beide Richtungen, Playlist-Hierarchie, Audio größer als das normale JSON-Anfragelimit, Nutzerzuordnung, Präsenz, automatischen Download beim Taggen, Wiederfinden gelöschter Kopien sowie fehlende Kopierrechte und Widerruf. `--session-sources-checks`, `--collab-web-checks` und `--collaboration-sync-checks` prüfen die bestehenden Wege. `--recorder-checks` umfasst den Assistenten und die sichere Remote-Tag-Zuordnung in der Desktop-Oberfläche.

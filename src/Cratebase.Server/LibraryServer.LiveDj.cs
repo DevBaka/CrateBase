@@ -13,6 +13,7 @@ public sealed partial class Collaboration
     }
     public async Task<LiveTransition> ReadLiveTransitionAsync(long root,CancellationToken ct=default)
     {
+        if(await SharedRoomOwnerAsync(root,ct) is {} owner)return await ReadPeerTransitionAsync(owner,ct);
         await roomGate.WaitAsync(ct);try
         {
             if(!rooms.TryGetValue(root,out var room))return new(null,[],[],0,0,"Noch kein laufender Track.");
@@ -22,6 +23,12 @@ public sealed partial class Collaboration
     }
     public async Task<string> LivePreviewFileAsync(long root,string key,CancellationToken ct=default)
     {
+        if(await SharedRoomOwnerAsync(root,ct) is {} owner)
+        {
+            var current=await ReadPeerTransitionAsync(owner,ct);
+            if(current.Plan?.Key!=key)throw new InvalidOperationException("Vorschlag wurde inzwischen ersetzt. Analyse neu laden.");
+            return await PreparePeerMixAsync(root,owner,current.Plan,ct,preview:true);
+        }
         RoomMixResult selected;
         await roomGate.WaitAsync(ct);try
         {if(!rooms.TryGetValue(root,out var room)||room.MixJob?.IsCompletedSuccessfully!=true||room.MixJob.Result.Info.Key!=key)throw new InvalidOperationException("Vorschlag wurde inzwischen ersetzt. Analyse neu laden.");selected=room.MixJob.Result;}
